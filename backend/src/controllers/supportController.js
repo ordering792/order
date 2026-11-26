@@ -481,6 +481,12 @@ exports.adminCloseConversation = asyncHandler(async (req, res) => {
     return res.status(400).json({ message: "Invalid conversation ID" });
   }
 
+  // id တစ်ခုတည်းနဲ့ ဘယ် ticket မဆို ပိတ်လို့ရတဲ့ အခေါင်း — route က adminOnly
+  // ဖြစ်ပေမယ့် ဒီ handler က ticket အားလုံးကို ထိလို့ ကိုယ်တိုင်ထပ်စစ်တယ်။
+  if (req.user?.role !== "admin") {
+    return res.status(403).json({ message: "Admin access required" });
+  }
+
   const conversation = await Conversation.findById(id);
 
   if (!conversation) {
@@ -509,6 +515,10 @@ exports.adminReopenConversation = asyncHandler(async (req, res) => {
 
   if (!mongoose.isValidObjectId(id)) {
     return res.status(400).json({ message: "Invalid conversation ID" });
+  }
+
+  if (req.user?.role !== "admin") {
+    return res.status(403).json({ message: "Admin access required" });
   }
 
   const conversation = await Conversation.findById(id);

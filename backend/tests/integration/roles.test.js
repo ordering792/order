@@ -5,6 +5,7 @@ const bcrypt = require("bcryptjs");
 const app = require("../../src/app");
 const User = require("../../src/models/User");
 const Conversation = require("../../src/models/Conversation");
+const Message = require("../../src/models/Message");
 
 const JWT_SECRET = process.env.JWT_SECRET || "test-secret";
 const MASTER_CODE = process.env.DEFAULT_INVITATION_CODE || "MASTER2024";
@@ -358,14 +359,14 @@ describe("Hierarchical invite registration", () => {
 });
 
 describe("Owner middleware access", () => {
-  it("owner can access owner-only routes", async () => {
+  it("owner cannot access the support inbox", async () => {
     const owner = await createUser("owner");
 
     const res = await request(app)
       .get("/api/support/admin/conversations")
       .set("Authorization", `Bearer ${makeToken(owner)}`);
 
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(403);
   });
 
   it("regular user cannot access owner routes", async () => {
@@ -378,7 +379,7 @@ describe("Owner middleware access", () => {
     expect(res.status).toBe(403);
   });
 
-  it("admin can access owner routes too", async () => {
+  it("admin can access the support inbox", async () => {
     const admin = await createUser("admin");
 
     const res = await request(app)
@@ -386,6 +387,51 @@ describe("Owner middleware access", () => {
       .set("Authorization", `Bearer ${makeToken(admin)}`);
 
     expect(res.status).toBe(200);
+  });
+});
+
+// Support inbox က admin သီးသန့် — owner က သူ့ downline user ရဲ့ ticket
+// တောင် မဖတ်/မဖြေ/မပိတ်ရ။ ၆ ခုလုံး gate မှာပဲ ရပ်တယ်။
+describe("Owner is refused every support inbox verb", () => {
+  async function seed() {
+    const owner = await createUser("owner", { ownerInviteCode: "OSUPP" });
+    const customer = await createUser("user", { ownerId: owner._id });
+    const conv = await Conversation.create({
+      userId: customer._id,
+      ownerId: owner._id,
+    });
+
+    return { owner, conv };
+  }
+
+  it.each([
+    ["get", "/api/support/admin/conversations"],
+    ["get", "/api/support/admin/conversations/:id"],
+    ["post", "/api/support/admin/conversations/:id/messages"],
+    ["post", "/api/support/admin/conversations/:id/close"],
+    ["post", "/api/support/admin/conversations/:id/reopen"],
+    ["post", "/api/support/admin/conversations/:id/read"],
+  ])("refuses an owner on %s %s", async (method, template) => {
+    const { owner, conv } = await seed();
+
+    const res = await request(app)[method](template.replace(":id", conv._id))
+      .set("Authorization", `Bearer ${makeToken(owner)}`)
+      .send({ body: "hello", subject: "hello" });
+
+    expect(res.status).toBe(403);
+  });
+
+  it("leaves the ticket open and unassigned when an owner tries to close it", async () => {
+    const { owner, conv } = await seed();
+
+    await request(app)
+      .post(`/api/support/admin/conversations/${conv._id}/close`)
+      .set("Authorization", `Bearer ${makeToken(owner)}`)
+      .send({});
+
+    const after = await Conversation.findById(conv._id);
+    expect(after.status).toBe("open");
+    expect(after.closedBy).toBeNull();
   });
 });
 
@@ -404,7 +450,7 @@ describe("Customer service: user to owner routing", () => {
     expect(res.body.conversation.userId).toBe(user._id.toString());
   });
 
-  it("owner sees only their users' conversations", async () => {
+  it("each downline ticket keeps its ownerId for the admin inbox", async () => {
     const ownerA = await createUser("owner", { ownerInviteCode: "OWNA1" });
     const ownerB = await createUser("owner", { ownerInviteCode: "OWNB1" });
     const userA = await createUser("user", { ownerId: ownerA._id });
@@ -420,13 +466,16 @@ describe("Customer service: user to owner routing", () => {
       .set("Authorization", `Bearer ${makeToken(userB)}`)
       .send({ subject: "B's issue" });
 
-    const resA = await request(app)
+    const admin = await createUser("admin");
+    const res = await request(app)
       .get("/api/support/admin/conversations")
-      .set("Authorization", `Bearer ${makeToken(ownerA)}`);
+      .set("Authorization", `Bearer ${makeToken(admin)}`);
 
-    expect(resA.status).toBe(200);
-    expect(resA.body.conversations).toHaveLength(1);
-    expect(resA.body.conversations[0].subject).toBe("A's issue");
+    expect(res.status).toBe(200);
+    expect(res.body.conversations).toHaveLength(2);
+    expect(
+      res.body.conversations.map((c) => c.ownerId._id.toString()).sort(),
+    ).toEqual([ownerA._id.toString(), ownerB._id.toString()].sort());
   });
 
   it("admin sees all conversations", async () => {
@@ -448,7 +497,7 @@ describe("Customer service: user to owner routing", () => {
     expect(res.body.total).toBe(2);
   });
 
-  it("owner cannot access another owner's conversation detail", async () => {
+  it("refuses an owner on another owner's conversation detail", async () => {
     const ownerA = await createUser("owner", { ownerInviteCode: "OWNA2" });
     const ownerB = await createUser("owner", { ownerInviteCode: "OWNB2" });
     const userA = await createUser("user", { ownerId: ownerA._id });
@@ -463,10 +512,10 @@ describe("Customer service: user to owner routing", () => {
       .get(`/api/support/admin/conversations/${convId}`)
       .set("Authorization", `Bearer ${makeToken(ownerB)}`);
 
-    expect(res.status).toBe(404);
+    expect(res.status).toBe(403);
   });
 
-  it("owner can reply to their user's conversation", async () => {
+  it("owner cannot reply to their own user's conversation", async () => {
     const owner = await createUser("owner", { ownerInviteCode: "OREPLY" });
     const user = await createUser("user", { ownerId: owner._id });
 
@@ -481,8 +530,8 @@ describe("Customer service: user to owner routing", () => {
       .set("Authorization", `Bearer ${makeToken(owner)}`)
       .send({ body: "Hello from owner" });
 
-    expect(res.status).toBe(201);
-    expect(res.body.message.senderType).toBe("admin");
+    expect(res.status).toBe(403);
+    expect(await Message.countDocuments({ conversationId: convId })).toBe(0);
   });
 
   it("guest conversations have no ownerId and are visible to admin only", async () => {
@@ -492,13 +541,21 @@ describe("Customer service: user to owner routing", () => {
     expect(start.status).toBe(201);
     expect(start.body.conversation.ownerId).toBeNull();
 
+    const admin = await createUser("admin");
+    const asAdmin = await request(app)
+      .get("/api/support/admin/conversations")
+      .set("Authorization", `Bearer ${makeToken(admin)}`);
+
+    expect(asAdmin.status).toBe(200);
+    expect(asAdmin.body.conversations).toHaveLength(1);
+
+    // Owner က inbox ကို ဘာမှ မရောက်တော့ဘူး — guest ticket တော့ မဟုတ်တာက
+    // ownerId မရှိတာကို အထက်မှာ ပြပြီး။
     const owner = await createUser("owner", { ownerInviteCode: "GOWN" });
-    const res = await request(app)
+    const asOwner = await request(app)
       .get("/api/support/admin/conversations")
       .set("Authorization", `Bearer ${makeToken(owner)}`);
 
-    expect(res.status).toBe(200);
-    // ownerId null conversations should not appear for owners
-    expect(res.body.conversations).toHaveLength(0);
+    expect(asOwner.status).toBe(403);
   });
 });
