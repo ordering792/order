@@ -11,6 +11,7 @@ import BalanceAdjustModal, {
   type BalanceAdjustBody,
 } from "../components/BalanceAdjustModal";
 import WalletAddressModal from "../components/WalletAddressModal";
+import PhoneEditModal from "../components/PhoneEditModal";
 
 const PLACEHOLDER = "—";
 
@@ -77,6 +78,7 @@ export default function AdminUsersPage() {
     type: "credit" | "debit";
   } | null>(null);
   const [walletTarget, setWalletTarget] = useState<ApiAdminUser | null>(null);
+  const [phoneTarget, setPhoneTarget] = useState<ApiAdminUser | null>(null);
   const [noteEdit, setNoteEdit] = useState<{
     id: string;
     value: string;
@@ -209,6 +211,18 @@ export default function AdminUsersPage() {
     setWalletTarget(null);
     setError("");
     setNotice(t("admin.users.walletUpdated", { name: target.name }));
+    load();
+  };
+
+  // run() ကို မသုံးဘူး — နံပါတ်ထပ်တဲ့ 409 ကို modal အတွင်းမှာ ပြချင်လို့
+  // (WalletAddressModal ဒဿမအတိုင်း)။ Input မပျောက်အောင် error ကို modal ကိုယ်တိုင်
+  // ကိုင်တယ်၊ အောင်မြင်ရင်ပဲ ပိတ်ပြီး list ကို ပြန်ဆွဲတယ်။
+  const changePhone = async (target: ApiAdminUser, phone: string) => {
+    await api.adminUpdateUserPhone(target._id, phone);
+
+    setPhoneTarget(null);
+    setError("");
+    setNotice(t("admin.users.phoneUpdated", { name: target.name }));
     load();
   };
 
@@ -366,7 +380,22 @@ export default function AdminUsersPage() {
                   <td className="px-4 py-3 font-semibold text-slate-800">
                     {u.name}
                   </td>
-                  <td className="px-4 py-3 text-slate-600">{u.phone}</td>
+                  <td className="px-4 py-3">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-xs text-slate-600">
+                        {u.phone}
+                      </span>
+                      {canActOn(u) && (
+                        <button
+                          data-testid="phone-edit-btn"
+                          onClick={() => setPhoneTarget(u)}
+                          className="shrink-0 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 transition hover:bg-slate-50"
+                        >
+                          {t("admin.users.edit")}
+                        </button>
+                      )}
+                    </div>
+                  </td>
                   <td className="px-4 py-3 font-mono text-xs text-slate-500">
                     {u.invitationCode}
                   </td>
@@ -594,6 +623,15 @@ export default function AdminUsersPage() {
           onSubmit={(walletAddress, password) =>
             changeWallet(walletTarget, walletAddress, password)
           }
+        />
+      )}
+
+      {phoneTarget && (
+        <PhoneEditModal
+          userName={phoneTarget.name}
+          currentPhone={phoneTarget.phone}
+          onClose={() => setPhoneTarget(null)}
+          onSubmit={(phone) => changePhone(phoneTarget, phone)}
         />
       )}
     </div>

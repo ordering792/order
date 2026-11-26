@@ -8,7 +8,7 @@ const OrderPlan = require("../models/OrderPlan");
 const WalletLedger = require("../models/WalletLedger");
 const asyncHandler = require("../utils/asyncHandler");
 const { escapeRegExp } = require("../utils/regex");
-const { normalizePassword } = require("../utils/phone");
+const { normalizePassword, normalizePhone } = require("../utils/phone");
 const { deviceInfo } = require("../utils/deviceInfo");
 const { toCents, fromCents, decimal } = require("../utils/money");
 const {
@@ -75,6 +75,13 @@ const walletAddressSchema = z.object({
   walletAddress: z.string().min(10).max(100),
   // Target က admin/owner ဆို ဒီ password မရှိဘဲ မပြောင်းရ (controller မှာ စစ်)။
   password: z.string().max(100).optional(),
+});
+
+// Login က ဖုန်းနံပါတ်နဲ့ ဝင်တာမို့ ရိုက်မှားထားတဲ့ နံပါတ်ကို မပြင်ရင် သုံးစွဲသူက
+// password မှန်နေသေး ဝင်လို့မရဘူး။ register/login နှစ်ခုလုံး raw 5–20 ပြီး
+// normalizePhone သုံးထားလို့ ဒီမှာလည်း တစ်ပြေးညီ။
+const updatePhoneSchema = z.object({
+  phone: z.string().trim().min(5).max(20),
 });
 
 // toCents() က sign မပါတဲ့ number string ပဲ ယူတယ် — direction ကို type နဲ့ ခွဲထား။
@@ -590,6 +597,80 @@ exports.resetUserPassword = asyncHandler(async (req, res) => {
   );
 
   res.json({ message: "Password updated" });
+});
+
+// ဖုန်းနံပါတ်မှားနေတဲ့ user အတွက် admin/owner လက်ဖြင့် ပြင်တာ။
+// tokenVersion ကို မတက်ဘူး — ဒါက သူ့ account မဟုတ်ဘူး၊ နံပါတ်အဟောင်းနဲ့
+// session ဆက်ဝင်နေတာ ထူးခြားမှု မဟုတ်။ ပြောင်းပြီးတဲ့ နံပါတ်က သူ နောက် login
+// မှာ ရိုက်မယ့် ပုံစံအတိုင်း (normalizePhone) သိမ်းမယ်။
+exports.updateUserPhone = asyncHandler(async (req, res) => {
+  const { id } = req.params;
+
+  if (!mongoose.isValidObjectId(id)) {
+    return res.status(400).json({ message: "Invalid user ID" });
+  }
+
+  const parsed = updatePhoneSchema.safeParse(req.body);
+
+  if (!parsed.success) {
+    return res.status(400).json({
+      message: "Validation failed",
+      errors: parsed.error.issues,
+    });
+  }
+
+  const phone = normalizePhone(parsed.data.phone);
+
+  // normalizePhone က ဂဏန်းမပါရင် input အတိုင်း ပြန်ပေးတယ် ("abcde" လို) —
+  // ဒီစစ်မှ အသစ် lockout တစ်ခု မဖြစ်အောင် ပိတ်တယ်။ E.164 အနံ 5–15။
+  if (!/^\+?\d{5,15}$/.test(phone)) {
+    return res.status(400).json({ message: "Invalid phone number" });
+  }
+
+  const user = await User.findById(id);
+
+  if (!user) {
+    return res.status(404).json({ message: "User not found" });
+  }
+
+  // Admin row ကို ဒီလမ်းနဲ့ မထိဘူး — ကိုယ့် account ကိုယ်တိုင်ပြောင်းလမ်းပဲ ထားတယ်
+  // (password reset နဲ့ payout address ဒဿမနဲ့ တစ်ပြေးညီ)။
+  if (user.role === "admin") {
+    return res.status(403).json({
+      message: "Admin phone numbers must be changed from the admin's own account",
+    });
+  }
+
+  // Owner က ကိုယ့် downline user (role=user) ကိုသာ ပြင်လို့ရတယ် — listUsers
+  // ရဲ့ scope နဲ့ တစ်ပြေးညီ၊ ကိုယ်တိုင် (role=owner) row လည်း ပိတ်။
+  if (isOutsideOwnerScope(req.user, user)) {
+    return res.status(403).json({
+      message: "Owners can only change the phone number of their own users",
+    });
+  }
+
+  // User.phone က unique index — ထပ်နေရင် mongoose duplicate key (500) မဖြစ်အောင်
+  // ကြိုရှာပြီး 409 ပြန်တယ်။ ကိုယ့်နံပါတ်အတိုင်းဆို ရှာစရာမလိုဘူး။
+  if (phone !== user.phone) {
+    const clash = await User.findOne({ phone, _id: { $ne: user._id } })
+      .select("_id")
+      .lean();
+
+    if (clash) {
+      return res.status(409).json({
+        message: "This phone number is already used by another account",
+      });
+    }
+
+    user.phone = phone;
+    await user.save();
+  }
+
+  console.log(
+    `[audit] actor=${req.user.role}:${req.user._id} updated phone for user=${user._id}`,
+  );
+
+  res.json({ message: "Phone number updated", phone });
 });
 
 // ငွေအမှားအယွင်း (deposit မတင်ရ, withdraw ပြန်ပို့ရ) တွေအတွက် admin လက်ဖြင့် ညှိခြင်း။

@@ -38,4 +38,9 @@ router.put(
   controller.updateUserWalletAddress,
 );
 
+// ဖုန်းနံပါတ်ပြင်တာ — login က ဖုန်းနဲ့ဖြစ်လို့ ရိုက်မှားထားရင် user က အတွင်းဝင်လို့
+// မရဘူး။ Owner က ကိုယ့် downline user ကိုသာ (controller မှာ scope), နံပါတ်ထပ်နေရင်
+// 409, password reset လို tokenVersion မတက်ဘူး — နံပါတ်ပြောင်းတာ session မပျက်သင့်။
+router.patch("/users/:id/phone", auth, adminOrOwner, controller.updateUserPhone);
+
 module.exports = router;

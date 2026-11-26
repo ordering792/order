@@ -159,6 +159,21 @@ describe("admin api endpoints", () => {
       });
     });
 
+    it("adminUpdateUserPhone PATCHes the split phone route", async () => {
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse({ message: "Phone number updated", phone: "0912345678" })
+      );
+
+      await api.adminUpdateUserPhone("u1", "0912345678");
+
+      const call = mockFetch.mock.calls[0];
+      expect(call[0]).toBe("http://localhost:5000/api/admin/users/u1/phone");
+      const init = call[1] as RequestInit;
+      expect(init.method).toBe("PATCH");
+      // ဖုန်းပြောင်းတာ password မမေးဘူး (2026-11-26 ruling)။
+      expect(JSON.parse(init.body as string)).toEqual({ phone: "0912345678" });
+    });
+
     it("updateOwnerCryptoAddress PUTs the address with the password", async () => {
       mockFetch.mockResolvedValueOnce(jsonResponse({ message: "ok" }));
 

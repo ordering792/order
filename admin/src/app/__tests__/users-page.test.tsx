@@ -24,6 +24,7 @@ jest.mock("@/lib/api", () => {
       adminResetUserPassword: jest.fn(),
       adminAdjustBalance: jest.fn(),
       adminUpdateUserWalletAddress: jest.fn(),
+      adminUpdateUserPhone: jest.fn(),
     },
   };
 });
@@ -55,6 +56,9 @@ function row(overrides: Partial<ApiAdminUser> = {}): ApiAdminUser {
 
 // T + base58 ၃၃ လုံး = ၃၄ လုံး (backend TRON_ADDRESS အတိုင်း)။
 const NEW_ADDRESS = "TQSVhFzR7pN3yKdLmXcBv8tGnWqJs4Yp2r";
+
+// Space/dash ပါရိုက်တာ normalizePhone ကနေ တစ်ခုတည်းသော နံပါတ်ဖြစ်သွားမယ်။
+const NEW_PHONE = "0987654321";
 
 // Count tile တွေ ဖတ်တဲ့ scope counts။ `total` (filtered rows) နဲ့ သေချာ မတူအောင်
 // 40/7/30/3 — tile က counts ကိုပဲ ဖတ်တယ်၊ row count ကို မဟုတ်ဘူး။
@@ -93,6 +97,10 @@ beforeEach(() => {
   (api.adminUpdateUserWalletAddress as jest.Mock).mockReset().mockResolvedValue({
     message: "Wallet address updated",
     walletAddress: NEW_ADDRESS,
+  });
+  (api.adminUpdateUserPhone as jest.Mock).mockReset().mockResolvedValue({
+    message: "Phone number updated",
+    phone: NEW_PHONE,
   });
 });
 
@@ -290,6 +298,7 @@ describe("Admin users page", () => {
     expect(screen.getByRole("button", { name: "+" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "−" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Change" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit" })).toBeInTheDocument();
     // Burn ကို လမ်းခွဲပြီး owner ဆီ ပွင့်တယ် (2026-11-08 ruling)။ Role ပြောင်းတာ
     // (PATCH /users/:id) နဲ့ note က admin ဆဲ။
     expect(screen.getByRole("button", { name: "Burned" })).toBeInTheDocument();
@@ -341,6 +350,7 @@ describe("Admin users page", () => {
     expect(screen.queryByRole("button", { name: "+" })).toBeNull();
     expect(screen.queryByRole("button", { name: "−" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Change" })).toBeNull();
+    expect(screen.queryByTestId("phone-edit-btn")).toBeNull();
     expect(screen.queryByRole("button", { name: "Burned" })).toBeNull();
 
     // ACTIONS cell ကို အမြဲ ထားတယ် — ခလုတ်မပါတဲ့ row မှာ td တစ်ခု ပျောက်ရင်
@@ -645,6 +655,128 @@ describe("Admin users page", () => {
       await screen.findByText("Deduction is larger than the balance"),
     ).toBeInTheDocument();
     expect(api.adminAdjustBalance).toHaveBeenCalledTimes(1);
+  });
+
+  describe("phone number edit", () => {
+    // Login က ဖုန်းနံပါတ်နဲ့ ဝင်တာမို့ ရိုက်မှားထားရင် user က အတွင်းဝင်လို့မရဘူး —
+    // ဒီ column က အဲဒီ lockout ကို ပြင်ဖို့။
+    it("normalises the typed number, previews it and confirms", async () => {
+      const user = userEvent.setup();
+      await renderPage();
+
+      await user.click(screen.getByTestId("phone-edit-btn"));
+
+      expect(
+        await screen.findByText("Change phone number — Ko Ko"),
+      ).toBeInTheDocument();
+      // ဖုန်းပြောင်းတာ login password မမေးဘူး (wallet modal နဲ့ ခွဲထားတဲ့ ဒဿမ)။
+      expect(screen.queryByTestId("wallet-password-input")).toBeNull();
+
+      const input = screen.getByTestId("phone-input");
+      await user.type(input, " 09 8765 4321 ");
+
+      expect(await screen.findByText(`Saved as ${NEW_PHONE}`)).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "Save" }));
+
+      await waitFor(() =>
+        expect(api.adminUpdateUserPhone).toHaveBeenCalledWith(
+          BASE_ROW._id,
+          NEW_PHONE,
+        ),
+      );
+      expect(
+        await screen.findByText("Phone number updated for Ko Ko"),
+      ).toBeInTheDocument();
+      expect(screen.queryByTestId("phone-input")).toBeNull();
+      // နံပါတ်အတွက် PATCH /users/:id ကို လုံးဝ မသုံးဘူး (adminOnly လမ်း)။
+      expect(api.adminUpdateUser).not.toHaveBeenCalled();
+    });
+
+    it("keeps the plus prefix the user signs in with", async () => {
+      const user = userEvent.setup();
+      await renderPage();
+
+      await user.click(screen.getByTestId("phone-edit-btn"));
+      await user.type(screen.getByTestId("phone-input"), "+95 9 8765 432");
+
+      expect(await screen.findByText("Saved as +9598765432")).toBeInTheDocument();
+    });
+
+    it("blocks a number that is too short before calling the api", async () => {
+      const user = userEvent.setup();
+      await renderPage();
+
+      await user.click(screen.getByTestId("phone-edit-btn"));
+      await user.type(screen.getByTestId("phone-input"), "123");
+
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+      expect(screen.queryByText(/Saved as/)).toBeNull();
+      expect(api.adminUpdateUserPhone).not.toHaveBeenCalled();
+    });
+
+    it("tells the admin when the new number is the stored one", async () => {
+      const user = userEvent.setup();
+      await renderPage();
+
+      await user.click(screen.getByTestId("phone-edit-btn"));
+
+      expect(await screen.findByText(/Current/i)).toBeInTheDocument();
+      await user.type(screen.getByTestId("phone-input"), "09-1234-5678");
+
+      const submit = screen.getByRole("button", { name: "Save" });
+      expect(submit).toBeEnabled();
+      await user.click(submit);
+
+      expect(
+        await screen.findByText("New number matches the current one"),
+      ).toBeInTheDocument();
+      expect(api.adminUpdateUserPhone).not.toHaveBeenCalled();
+    });
+
+    it("shows a duplicate-number refusal inside the modal and keeps the value", async () => {
+      const user = userEvent.setup();
+      (api.adminUpdateUserPhone as jest.Mock).mockRejectedValueOnce(
+        new Error("This phone number is already used by another account"),
+      );
+      await renderPage();
+
+      await user.click(screen.getByTestId("phone-edit-btn"));
+      await user.type(screen.getByTestId("phone-input"), NEW_PHONE);
+      await user.click(screen.getByRole("button", { name: "Save" }));
+
+      expect(
+        await screen.findByText(
+          "This phone number is already used by another account",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getByTestId("phone-input")).toHaveValue(NEW_PHONE);
+      expect(screen.queryByText("Phone number updated for Ko Ko")).toBeNull();
+    });
+
+    it("lets an owner edit his own downline user's number", async () => {
+      const user = userEvent.setup();
+      await renderPage("owner");
+
+      await user.click(screen.getByTestId("phone-edit-btn"));
+      await user.type(await screen.findByTestId("phone-input"), NEW_PHONE);
+      await user.click(screen.getByRole("button", { name: "Save" }));
+
+      await waitFor(() =>
+        expect(api.adminUpdateUserPhone).toHaveBeenCalledWith(
+          BASE_ROW._id,
+          NEW_PHONE,
+        ),
+      );
+    });
+
+    it("hides the phone edit control on a row the actor may not touch", async () => {
+      listUsers([row({ role: "admin", name: "Peer Admin" })]);
+      await renderPage();
+
+      expect(await screen.findByText("Peer Admin")).toBeInTheDocument();
+      expect(screen.queryByTestId("phone-edit-btn")).toBeNull();
+    });
   });
 
   describe("admin note column", () => {

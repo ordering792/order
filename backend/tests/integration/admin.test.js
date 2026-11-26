@@ -1766,6 +1766,180 @@ describe("Admin & owner endpoints", () => {
     });
   });
 
+  describe("PATCH /api/admin/users/:id/phone", () => {
+    it("stores the normalised number and keeps the target signed in", async () => {
+      const admin = await createUser("admin");
+      const target = await createUser("user");
+      const targetToken = makeToken(target);
+
+      const res = await request(app)
+        .patch(`/api/admin/users/${target._id}/phone`)
+        .set("Authorization", `Bearer ${makeToken(admin)}`)
+        .send({ phone: "09 1234 5678" });
+
+      expect(res.status).toBe(200);
+      expect(res.body.phone).toBe("0912345678");
+
+      const updated = await User.findById(target._id);
+      expect(updated.phone).toBe("0912345678");
+      // နံပါတ်ပြောင်းတာ session မပျက်သင့်ဘူး — tokenVersion မတက်ဘူး။
+      expect(updated.tokenVersion ?? 0).toBe(0);
+
+      await request(app)
+        .get("/api/auth/me")
+        .set("Authorization", `Bearer ${targetToken}`)
+        .expect(200);
+
+      const relogin = await request(app)
+        .post("/api/auth/login")
+        .send({ phone: "0912345678", password: "password123" });
+
+      expect(relogin.status).toBe(200);
+      expect(relogin.body.user.id).toBe(target._id.toString());
+    });
+
+    // normalizePhone က leading + ကို ထားတယ် — 09… နဲ့ +959… က နှစ်ခုသီးသန့်။
+    // ဒါကြောင့် admin က အတူတူပဲ ထင်ရတဲ့ နံပါတ်ကို သိမ်းရင် user အဟောင်းပုံစံနဲ့
+    // ဝင်လို့မရတော့ဘူး။ ဒီ test က ဒဿမကို မှတ်တမ်းတင်တာ။
+    it("keeps a plus prefix instead of reconciling it", async () => {
+      const admin = await createUser("admin");
+      const target = await createUser("user");
+
+      const res = await request(app)
+        .patch(`/api/admin/users/${target._id}/phone`)
+        .set("Authorization", `Bearer ${makeToken(admin)}`)
+        .send({ phone: "+95 9 1234 567" });
+
+      expect(res.status).toBe(200);
+      expect((await User.findById(target._id)).phone).toBe("+9591234567");
+    });
+
+    it("refuses a number another account already holds", async () => {
+      const admin = await createUser("admin");
+      const target = await createUser("user");
+      const other = await createUser("user", { phone: "09777000111" });
+
+      const res = await request(app)
+        .patch(`/api/admin/users/${target._id}/phone`)
+        .set("Authorization", `Bearer ${makeToken(admin)}`)
+        .send({ phone: "09777 000 111" });
+
+      expect(res.status).toBe(409);
+      expect(res.body.message).toMatch(/already used/i);
+      expect((await User.findById(target._id)).phone).toBe(target.phone);
+      expect((await User.findById(other._id)).phone).toBe("09777000111");
+    });
+
+    it("accepts the number that is already on the account", async () => {
+      const admin = await createUser("admin");
+      const target = await createUser("user", { phone: "0912345678" });
+
+      const res = await request(app)
+        .patch(`/api/admin/users/${target._id}/phone`)
+        .set("Authorization", `Bearer ${makeToken(admin)}`)
+        .send({ phone: "09-1234-5678" });
+
+      expect(res.status).toBe(200);
+      expect((await User.findById(target._id)).phone).toBe("0912345678");
+    });
+
+    it("rejects a value with no digits and one that is too short", async () => {
+      const admin = await createUser("admin");
+      const target = await createUser("user");
+
+      const letters = await request(app)
+        .patch(`/api/admin/users/${target._id}/phone`)
+        .set("Authorization", `Bearer ${makeToken(admin)}`)
+        .send({ phone: "abcde" });
+
+      expect(letters.status).toBe(400);
+      expect(letters.body.message).toMatch(/invalid phone/i);
+
+      const short = await request(app)
+        .patch(`/api/admin/users/${target._id}/phone`)
+        .set("Authorization", `Bearer ${makeToken(admin)}`)
+        .send({ phone: "123" });
+
+      expect(short.status).toBe(400);
+      expect((await User.findById(target._id)).phone).toBe(target.phone);
+    });
+
+    it("lets an owner fix his downline user's number", async () => {
+      const owner = await createUser("owner");
+      const target = await createUser("user", { ownerId: owner._id });
+
+      const res = await request(app)
+        .patch(`/api/admin/users/${target._id}/phone`)
+        .set("Authorization", `Bearer ${makeToken(owner)}`)
+        .send({ phone: "0912345678" });
+
+      expect(res.status).toBe(200);
+      expect((await User.findById(target._id)).phone).toBe("0912345678");
+    });
+
+    it("refuses an owner outside his own downline", async () => {
+      const owner = await createUser("owner");
+      const other = await createUser("owner");
+      const theirs = await createUser("user", { ownerId: other._id });
+      const orphan = await createUser("user");
+      const peerOwner = await createUser("owner");
+
+      for (const target of [theirs, orphan, peerOwner]) {
+        const res = await request(app)
+          .patch(`/api/admin/users/${target._id}/phone`)
+          .set("Authorization", `Bearer ${makeToken(owner)}`)
+          .send({ phone: "0912345678" });
+
+        expect(res.status).toBe(403);
+      }
+
+      expect((await User.findById(theirs._id)).phone).toBe(theirs.phone);
+      expect((await User.findById(orphan._id)).phone).toBe(orphan.phone);
+      expect((await User.findById(peerOwner._id)).phone).toBe(peerOwner.phone);
+    });
+
+    // Admin row ကို ဒီလမ်းနဲ့ မထိဘူး — ကိုယ့် account ကိုယ်တိုင်ပြောင်းလမ်းပဲ။
+    it("refuses an admin editing another admin, plus a missing id", async () => {
+      const admin = await createUser("admin");
+      const peer = await createUser("admin");
+
+      const res = await request(app)
+        .patch(`/api/admin/users/${peer._id}/phone`)
+        .set("Authorization", `Bearer ${makeToken(admin)}`)
+        .send({ phone: "0912345678" });
+
+      expect(res.status).toBe(403);
+      expect((await User.findById(peer._id)).phone).toBe(peer.phone);
+
+      const missing = await request(app)
+        .patch(`/api/admin/users/${new mongoose.Types.ObjectId()}/phone`)
+        .set("Authorization", `Bearer ${makeToken(admin)}`)
+        .send({ phone: "0912345678" });
+
+      expect(missing.status).toBe(404);
+
+      const malformed = await request(app)
+        .patch("/api/admin/users/not-an-id/phone")
+        .set("Authorization", `Bearer ${makeToken(admin)}`)
+        .send({ phone: "0912345678" });
+
+      expect(malformed.status).toBe(400);
+    });
+
+    it("rejects a panel user who is neither admin nor owner", async () => {
+      const customer = await createUser("user");
+      const target = await createUser("user");
+
+      await request(app)
+        .patch(`/api/admin/users/${target._id}/phone`)
+        .set("Authorization", `Bearer ${makeToken(customer)}`)
+        .send({ phone: "0912345678" })
+        .expect(403);
+
+      expect((await User.findById(target._id)).phone).toBe(target.phone);
+    });
+  });
+
   describe("POST /api/admin/users/:id/balance", () => {
     it("credits the balance and writes a ledger row referencing the admin", async () => {
       const admin = await createUser("admin");

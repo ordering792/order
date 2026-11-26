@@ -237,6 +237,17 @@ export const api = {
       },
     ),
 
+  // Login က ဖုန်းနံပါတ်နဲ့ ဝင်တာမို့ ရိုက်မှားထားတဲ့ နံပါတ်ကို ပြင်တာ — password
+  // မမေးဘူး (2026-11-26 ruling)။ နံပါတ်ထပ်နေရင် backend က 409 ပြန်တယ်။
+  adminUpdateUserPhone: (id: string, phone: string) =>
+    request<{ message: string; phone: string }>(
+      `/admin/users/${encodeURIComponent(id)}/phone`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ phone }),
+      },
+    ),
+
   adminListTransactions: (params?: {
     status?: string;
     type?: string;
