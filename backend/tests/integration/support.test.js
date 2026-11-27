@@ -525,7 +525,7 @@ describe("Support endpoints", () => {
       expect(res.status).toBe(400);
     });
 
-    it("blocks an owner from marking any conversation read", async () => {
+    it("blocks an owner from marking another owner's conversation read", async () => {
       const ownerA = await createUser("owner");
       const ownerB = await createUser("owner");
       const customer = await createUser("user");
@@ -545,7 +545,7 @@ describe("Support endpoints", () => {
         .post(`/api/support/admin/conversations/${conv._id}/read`)
         .set("Authorization", `Bearer ${makeToken(ownerA)}`);
 
-      expect(res.status).toBe(403);
+      expect(res.status).toBe(404);
 
       const msg = await Message.findOne({ conversationId: conv._id });
       expect(msg.readAt).toBeNull();

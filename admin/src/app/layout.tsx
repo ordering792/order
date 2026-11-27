@@ -42,13 +42,7 @@ const NAV_ITEMS: NavItem[] = [
     icon: <ArrowLeftRight size={18} />,
   },
   { href: "/plans", labelKey: "admin.nav.plans", icon: <ClipboardList size={18} /> },
-  // Support inbox က admin သီးသန့် — owner ကို menu မှာပါ မပြဘူး (backend လည်း adminOnly)။
-  {
-    href: "/support",
-    labelKey: "admin.nav.support",
-    icon: <Headphones size={18} />,
-    adminOnly: true,
-  },
+  { href: "/support", labelKey: "admin.nav.support", icon: <Headphones size={18} /> },
   {
     href: "/wallet",
     labelKey: "admin.nav.wallet",
@@ -66,12 +60,6 @@ const NAV_ITEMS: NavItem[] = [
     adminOnly: true,
   },
 ];
-
-// Menu gating — adminOnly item က owner ဆီ မပေါ်ဘူး (Support, Owners)။
-// Backend လည်း adminOnly ပဲ ဖြစ်လို့ ဒီစစ်တာက ပြရုံသာ, boundary မဟုတ်ဘူး။
-export function visibleNavItems(isAdmin: boolean) {
-  return NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin);
-}
 
 // ဒီ admin shell က standalone app ရဲ့ root layout ထဲမှာ providers နဲ့ ထဲ့ခံနေတယ်။
 function AdminShell({ children }: { children: React.ReactNode }) {
@@ -109,7 +97,7 @@ function AdminShell({ children }: { children: React.ReactNode }) {
     return <>{children}</>;
   }
 
-  const items = visibleNavItems(isAdmin);
+  const items = NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin);
   const isAuthorized = !loading && !!user && hasAccess;
 
   const handleLogout = () => {

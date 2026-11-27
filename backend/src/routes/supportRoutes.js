@@ -1,6 +1,10 @@
 const router = require("express").Router();
 const controller = require("../controllers/supportController");
-const { auth, adminOnly } = require("../middleware/authMiddleware");
+const {
+  auth,
+  adminOnly,
+  adminOrOwner,
+} = require("../middleware/authMiddleware");
 const { guestOrAuth } = require("../middleware/guestOrAuth");
 
 router.post("/conversations", guestOrAuth, controller.startConversation);
@@ -13,42 +17,42 @@ router.post(
   controller.closeConversation,
 );
 
-// Support inbox က admin သီးသန့်။ Owner က သူ့ downline user တွေရဲ့ ticket
-// တောင် မဖတ်/မဖြေရ — customer တွေရဲ့ မေးစာက admin ဆီပဲ ရောက်တယ်။
+// Admin & Owner can manage conversations
+// Owner sees only their users' conversations (filtered in controller)
 router.get(
   "/admin/conversations",
   auth,
-  adminOnly,
+  adminOrOwner,
   controller.adminListConversations,
 );
 router.get(
   "/admin/conversations/:id",
   auth,
-  adminOnly,
+  adminOrOwner,
   controller.adminGetConversation,
 );
 router.post(
   "/admin/conversations/:id/messages",
   auth,
-  adminOnly,
+  adminOrOwner,
   controller.adminSendMessage,
 );
 router.post(
   "/admin/conversations/:id/close",
   auth,
-  adminOnly,
+  adminOrOwner,
   controller.adminCloseConversation,
 );
 router.post(
   "/admin/conversations/:id/reopen",
   auth,
-  adminOnly,
+  adminOrOwner,
   controller.adminReopenConversation,
 );
 router.post(
   "/admin/conversations/:id/read",
   auth,
-  adminOnly,
+  adminOrOwner,
   controller.adminMarkRead,
 );
 
