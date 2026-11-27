@@ -289,6 +289,21 @@ exports.closeConversation = asyncHandler(async (req, res) => {
   res.json({ conversation });
 });
 
+// Owner ဆီ ရောက်တဲ့ ticket နှစ်မျိုး — (၁) ကိုယ့် downline user လျှောက်ထားတဲ့ ticket,
+// (၂) owner မယူရသေးတဲ့ guest ticket။ admin က အားလုံးမြင်တယ်။
+// guest ကို ownerId ဗလာနဲ့ မခွဲဘူး: upline မရှိတဲ့ registered user ticket တွေ
+// owner အားလုံး ဆီ ရောက်သွားမှာ စိုးလို့ account မရှိတဲ့ ticket လို့ပဲ သတ်မှတ်တယ်။
+function ownerIdOf(conversation) {
+  const ref = conversation.ownerId;
+  return ref ? ref._id || ref : null;
+}
+
+function isOwnerTicket(conversation, actorId) {
+  const owner = ownerIdOf(conversation);
+  if (owner && owner.equals(actorId)) return true;
+  return Boolean(conversation.guestId) && !owner;
+}
+
 exports.adminListConversations = asyncHandler(async (req, res) => {
   const parsed = listQuerySchema.safeParse(req.query);
 
@@ -311,10 +326,16 @@ exports.adminListConversations = asyncHandler(async (req, res) => {
   }
   if (search) filter.$or = await buildSearchOr(search);
 
-  // Owner sees only their users' conversations; admin sees all
+  // Owner ticket scope — admin က ဘာတစ်ခုမှ မချိန်ဘဲ အားလုံးမြင်တယ်။
   if (req.user.role === "owner") {
-    filter.ownerId = req.user._id;
-    scopeFilter.ownerId = req.user._id;
+    const scope = [
+      { ownerId: req.user._id },
+      { guestId: { $ne: null }, ownerId: null },
+    ];
+    // search က filter.$or ကို ယူထားလို့ scope ကို $and ထဲ ခွဲထည့်တယ် —
+    // မဟုတ်ရင် ရှာမှုနဲ့ downline filter တစ်ခုနဲ့တစ်ခု ဖိသွားမယ်။
+    filter.$and = [{ $or: scope }];
+    scopeFilter.$and = [{ $or: scope }];
   }
 
   if (participant === "users") filter.userId = { $ne: null };
@@ -392,14 +413,9 @@ exports.adminGetConversation = asyncHandler(async (req, res) => {
     return res.status(404).json({ message: "Conversation not found" });
   }
 
-  // Owner can only access their own users' conversations
-  if (req.user.role === "owner") {
-    if (
-      !conversation.ownerId ||
-      !conversation.ownerId._id.equals(req.user._id)
-    ) {
-      return res.status(404).json({ message: "Conversation not found" });
-    }
+  // Owner က ကိုယ့် downline ticket နဲ့ owner မယူရသေးတဲ့ guest ticket ကို ဖတ်ခွင့်ရှိ။
+  if (req.user.role === "owner" && !isOwnerTicket(conversation, req.user._id)) {
+    return res.status(404).json({ message: "Conversation not found" });
   }
 
   const messages = await Message.find({ conversationId: conversation._id })
@@ -434,10 +450,17 @@ exports.adminSendMessage = asyncHandler(async (req, res) => {
     return res.status(404).json({ message: "Conversation not found" });
   }
 
-  // Owner can only reply to their own users' conversations
+  // Owner က ကိုယ့် downline ticket နဲ့ owner မယူရသေးတဲ့ guest ticket မှာ ဖြေခွင့်ရှိ။
   if (req.user.role === "owner") {
-    if (!conversation.ownerId || !conversation.ownerId.equals(req.user._id)) {
+    if (!isOwnerTicket(conversation, req.user._id)) {
       return res.status(404).json({ message: "Conversation not found" });
+    }
+
+    // guest ticket တစ်ခုကို owner အားလုံး မြင်နေချိန် — reply ပို့တဲ့အခါမှ
+    // upline ကို ရိုက်ထည့်၊ ကျန် owner တွေဆီကနေ အလိုအလျောက် ပျောက်သွားအောင်။
+    // updateLastMessage က အောက်မှာ save လုပ်လို့ field တင်ရုံပဲ။
+    if (!conversation.ownerId && conversation.guestId) {
+      conversation.ownerId = req.user._id;
     }
   }
 
@@ -487,6 +510,12 @@ exports.adminCloseConversation = asyncHandler(async (req, res) => {
     return res.status(404).json({ message: "Conversation not found" });
   }
 
+  // id တစ်ခုတည်းနဲ့ ဘယ် ticket မဆို ပိတ်လို့ရတဲ့ အခေါင်း — owner က ကိုယ့်
+  // scope ထဲက ticket ကိုပဲ အဆုံးသတ်ခွင့်ရှိတယ်။
+  if (req.user.role === "owner" && !isOwnerTicket(conversation, req.user._id)) {
+    return res.status(404).json({ message: "Conversation not found" });
+  }
+
   conversation.status = "closed";
   conversation.closedAt = new Date();
   conversation.closedBy = req.user._id;
@@ -514,6 +543,12 @@ exports.adminReopenConversation = asyncHandler(async (req, res) => {
   const conversation = await Conversation.findById(id);
 
   if (!conversation) {
+    return res.status(404).json({ message: "Conversation not found" });
+  }
+
+  // ပြန်ဖွင့်တာက ပိတ်တာထက် ပိုဆိုး — owner မဟုတ်တဲ့ ticket ပြန်ဖွင့်ရင် customer
+  // ဆီ "အဖြေလာပြီ" လို့ အလကား မီးတက်တယ်။ close နဲ့ တစ်ပုံစံတည်း scope စစ်။
+  if (req.user.role === "owner" && !isOwnerTicket(conversation, req.user._id)) {
     return res.status(404).json({ message: "Conversation not found" });
   }
 
@@ -572,12 +607,10 @@ exports.adminMarkRead = asyncHandler(async (req, res) => {
     return res.status(404).json({ message: "Conversation not found" });
   }
 
-  // Owner က ကိုယ့် downline conversation ကိုပဲ "ဖတ်ပြီး" လက်မှတ်ရေးခွင့်ရှိတယ် —
-  // adminGetConversation နဲ့ တစ်ပြေးညီ scope။
-  if (req.user.role === "owner") {
-    if (!conversation.ownerId || !conversation.ownerId.equals(req.user._id)) {
-      return res.status(404).json({ message: "Conversation not found" });
-    }
+  // Owner က ကိုယ့် ticket နဲ့ ကိုယ့်ဆီရောက်နေတဲ့ guest ticket ကိုပဲ "ဖတ်ပြီး"
+  // လက်မှတ်ရေးခွင့်ရှိတယ် — adminGetConversation နဲ့ တစ်ပြေးညီ scope။
+  if (req.user.role === "owner" && !isOwnerTicket(conversation, req.user._id)) {
+    return res.status(404).json({ message: "Conversation not found" });
   }
 
   conversation.unreadByAdmin = false;

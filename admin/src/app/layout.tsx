@@ -61,6 +61,12 @@ const NAV_ITEMS: NavItem[] = [
   },
 ];
 
+// Menu gating — adminOnly item က owner ဆီ မပေါ်ဘူး (Owners ပဲ)။ Support ကတော့
+// owner လည်း ဝင်တယ်: ကိုယ့် downline နဲ့ owner မယူရသေးတဲ့ guest ticket တွေ။
+export function visibleNavItems(isAdmin: boolean) {
+  return NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin);
+}
+
 // ဒီ admin shell က standalone app ရဲ့ root layout ထဲမှာ providers နဲ့ ထဲ့ခံနေတယ်။
 function AdminShell({ children }: { children: React.ReactNode }) {
   const { user, loading, logout } = useAuth();
@@ -97,7 +103,7 @@ function AdminShell({ children }: { children: React.ReactNode }) {
     return <>{children}</>;
   }
 
-  const items = NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin);
+  const items = visibleNavItems(isAdmin);
   const isAuthorized = !loading && !!user && hasAccess;
 
   const handleLogout = () => {

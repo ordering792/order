@@ -18,7 +18,8 @@ router.post(
 );
 
 // Admin & Owner can manage conversations
-// Owner sees only their users' conversations (filtered in controller)
+// Owner scope ကို controller မှာ စစ်တယ် — ကိုယ့် downline user ticket နဲ့
+// owner မယူရသေးတဲ့ guest ticket။ Ticket ဖျက်တာက admin သီး။
 router.get(
   "/admin/conversations",
   auth,

@@ -485,20 +485,172 @@ describe("Customer service: user to owner routing", () => {
     expect(res.body.message.senderType).toBe("admin");
   });
 
-  it("guest conversations have no ownerId and are visible to admin only", async () => {
+  it("every owner sees a guest conversation while nobody claimed it", async () => {
     const start = await request(app)
       .post("/api/support/conversations")
       .send({ guestId: "guest-1" });
     expect(start.status).toBe(201);
     expect(start.body.conversation.ownerId).toBeNull();
+    expect(start.body.conversation.userId).toBeNull();
 
-    const owner = await createUser("owner", { ownerInviteCode: "GOWN" });
+    const ownerA = await createUser("owner", { ownerInviteCode: "GOWN" });
+    const ownerB = await createUser("owner", { ownerInviteCode: "GTWO" });
+
+    const asA = await request(app)
+      .get("/api/support/admin/conversations")
+      .set("Authorization", `Bearer ${makeToken(ownerA)}`);
+    const asB = await request(app)
+      .get("/api/support/admin/conversations")
+      .set("Authorization", `Bearer ${makeToken(ownerB)}`);
+
+    expect(asA.body.conversations).toHaveLength(1);
+    expect(asB.body.conversations).toHaveLength(1);
+    expect(asA.body.counts.guests).toBe(1);
+  });
+
+  it("the first owner to reply claims the guest conversation", async () => {
+    const convId = (
+      await request(app)
+        .post("/api/support/conversations")
+        .send({ guestId: "guest-claim" })
+    ).body.conversation._id;
+
+    const ownerA = await createUser("owner", { ownerInviteCode: "CLMA" });
+    const ownerB = await createUser("owner", { ownerInviteCode: "CLMB" });
+    const admin = await createUser("admin");
+
+    const reply = await request(app)
+      .post(`/api/support/admin/conversations/${convId}/messages`)
+      .set("Authorization", `Bearer ${makeToken(ownerA)}`)
+      .send({ body: "Punbi here" });
+
+    expect(reply.status).toBe(201);
+    expect(await Conversation.findById(convId)).toMatchObject({
+      ownerId: ownerA._id,
+    });
+
+    // ကျန် owner ဆီကနေ ပျောက်၊ admin ဆီမှာ ကျန်။
+    const asB = await request(app)
+      .get("/api/support/admin/conversations")
+      .set("Authorization", `Bearer ${makeToken(ownerB)}`);
+    const asA = await request(app)
+      .get("/api/support/admin/conversations")
+      .set("Authorization", `Bearer ${makeToken(ownerA)}`);
+    const asAdmin = await request(app)
+      .get("/api/support/admin/conversations")
+      .set("Authorization", `Bearer ${makeToken(admin)}`);
+
+    expect(asB.body.conversations).toHaveLength(0);
+    expect(asA.body.conversations).toHaveLength(1);
+    expect(asAdmin.body.conversations).toHaveLength(1);
+  });
+
+  it("refuses an owner who replies after another owner claimed the guest", async () => {
+    const convId = (
+      await request(app)
+        .post("/api/support/conversations")
+        .send({ guestId: "guest-taken" })
+    ).body.conversation._id;
+
+    const ownerA = await createUser("owner", { ownerInviteCode: "TAKA" });
+    const ownerB = await createUser("owner", { ownerInviteCode: "TAKB" });
+
+    await request(app)
+      .post(`/api/support/admin/conversations/${convId}/messages`)
+      .set("Authorization", `Bearer ${makeToken(ownerA)}`)
+      .send({ body: "mine now" });
+
+    const res = await request(app)
+      .post(`/api/support/admin/conversations/${convId}/messages`)
+      .set("Authorization", `Bearer ${makeToken(ownerB)}`)
+      .send({ body: "me too" });
+
+    expect(res.status).toBe(404);
+
+    const thread = await request(app)
+      .get(`/api/support/admin/conversations/${convId}`)
+      .set("Authorization", `Bearer ${makeToken(ownerA)}`);
+    expect(thread.body.messages).toHaveLength(1);
+  });
+
+  it("a registered user with no upline is not a guest ticket", async () => {
+    // ownerId ဗလာ ဆိုတာ guest လို့ မယူဘူး — upline မချထားတဲ့ account ticket
+    // က owner အားလုံး ဆီ ရောက်သွားမှာ စိုးလို့။
+    const stranger = await createUser("user");
+    const start = await request(app)
+      .post("/api/support/conversations")
+      .set("Authorization", `Bearer ${makeToken(stranger)}`)
+      .send({ subject: "No upline" });
+    expect(start.body.conversation.ownerId).toBeNull();
+    expect(start.body.conversation.userId).not.toBeNull();
+
+    const owner = await createUser("owner", { ownerInviteCode: "NOLINE" });
     const res = await request(app)
       .get("/api/support/admin/conversations")
       .set("Authorization", `Bearer ${makeToken(owner)}`);
 
-    expect(res.status).toBe(200);
-    // ownerId null conversations should not appear for owners
     expect(res.body.conversations).toHaveLength(0);
+    expect(res.body.counts.guests).toBe(0);
+  });
+
+  it("owner closes and reopens a guest conversation they claimed", async () => {
+    const convId = (
+      await request(app)
+        .post("/api/support/conversations")
+        .send({ guestId: "guest-close" })
+    ).body.conversation._id;
+
+    const owner = await createUser("owner", { ownerInviteCode: "CLSE" });
+    const token = makeToken(owner);
+
+    await request(app)
+      .post(`/api/support/admin/conversations/${convId}/messages`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ body: "answered" });
+
+    const closed = await request(app)
+      .post(`/api/support/admin/conversations/${convId}/close`)
+      .set("Authorization", `Bearer ${token}`);
+    expect(closed.status).toBe(200);
+    expect(await Conversation.findById(convId)).toMatchObject({
+      status: "closed",
+    });
+
+    const reopened = await request(app)
+      .post(`/api/support/admin/conversations/${convId}/reopen`)
+      .set("Authorization", `Bearer ${token}`);
+    expect(reopened.status).toBe(200);
+    expect(await Conversation.findById(convId)).toMatchObject({
+      status: "open",
+      closedBy: null,
+    });
+  });
+
+  it("refuses an owner closing another owner's ticket by id alone", async () => {
+    const ownerA = await createUser("owner", { ownerInviteCode: "IDRA" });
+    const ownerB = await createUser("owner", { ownerInviteCode: "IDRB" });
+    const userA = await createUser("user", { ownerId: ownerA._id });
+
+    const convId = (
+      await request(app)
+        .post("/api/support/conversations")
+        .set("Authorization", `Bearer ${makeToken(userA)}`)
+        .send({ subject: "A only" })
+    ).body.conversation._id;
+
+    const closed = await request(app)
+      .post(`/api/support/admin/conversations/${convId}/close`)
+      .set("Authorization", `Bearer ${makeToken(ownerB)}`);
+    expect(closed.status).toBe(404);
+
+    const reopened = await request(app)
+      .post(`/api/support/admin/conversations/${convId}/reopen`)
+      .set("Authorization", `Bearer ${makeToken(ownerB)}`);
+    expect(reopened.status).toBe(404);
+
+    expect(await Conversation.findById(convId)).toMatchObject({
+      status: "open",
+      closedBy: null,
+    });
   });
 });
