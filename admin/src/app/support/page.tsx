@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Search } from "lucide-react";
 import { api } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import { useT } from "@/lib/i18n";
 import { getSocket } from "@/lib/socket";
 
@@ -49,6 +50,9 @@ const shortId = (id: string) => (id.length > 10 ? `${id.slice(0, 8)}…` : id);
 
 export default function AdminSupportPage() {
   const t = useT();
+  // Ticket ဖျက်တာက backend မှာ admin သီး — owner များအတွက် ခလုတ်ကို မပြဘူး။
+  const { user } = useAuth();
+  const isAdmin = user?.role === "admin";
   const [conversations, setConversations] = useState<AdminConversation[]>([]);
   const [selected, setSelected] = useState<AdminConversation | null>(null);
   const [messages, setMessages] = useState<AdminMessage[]>([]);
@@ -464,13 +468,15 @@ export default function AdminSupportPage() {
                 <p className="text-xs text-slate-500">{meta(selected)}</p>
               </div>
               <div className="flex shrink-0 gap-2">
-                <button
-                  data-testid="support-delete"
-                  onClick={remove}
-                  className="rounded-lg border border-red-200 px-3 py-1.5 text-[11px] font-semibold text-red-600 transition hover:bg-red-50"
-                >
-                  {t("admin.delete")}
-                </button>
+                {isAdmin && (
+                  <button
+                    data-testid="support-delete"
+                    onClick={remove}
+                    className="rounded-lg border border-red-200 px-3 py-1.5 text-[11px] font-semibold text-red-600 transition hover:bg-red-50"
+                  >
+                    {t("admin.delete")}
+                  </button>
+                )}
                 {selected.status === "closed" ? (
                   <button
                     data-testid="support-reopen"

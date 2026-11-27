@@ -1,8 +1,15 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ApiUser } from "@/lib/api";
 import { api } from "@/lib/api";
 import { LanguageProvider } from "@/lib/i18n";
 import AdminSupportPage from "@/app/support/page";
+
+type PanelUser = { _id: string; name: string; role: ApiUser["role"] };
+
+declare global {
+  var __supportUser: PanelUser | null;
+}
 
 jest.mock("@/lib/api", () => {
   const actual = jest.requireActual("@/lib/api");
@@ -20,6 +27,11 @@ jest.mock("@/lib/api", () => {
     },
   };
 });
+
+// Ticket ဖျက်ခလုတ်က admin သီး — role ကို auth mock ကနေ တိုက်ရိုက်ထည့်စစ်တယ်။
+jest.mock("@/lib/auth", () => ({
+  useAuth: () => ({ user: globalThis.__supportUser }),
+}));
 
 // Socket ကို fake လုပ်တယ် — getSocket() က render အပြီးမှာ ခေါ်လို့
 // module-scope const တွေ safety ရှိတယ် (factory body မှာ မထိဘူး)။
@@ -79,7 +91,8 @@ function list(conversations: Conversation[]) {
   });
 }
 
-async function renderPage() {
+async function renderPage(role: PanelUser["role"] = "admin") {
+  globalThis.__supportUser = { _id: "staff-id", name: "Panel", role };
   render(
     <LanguageProvider>
       <AdminSupportPage />
@@ -90,6 +103,7 @@ async function renderPage() {
 }
 
 beforeEach(() => {
+  globalThis.__supportUser = null;
   list([USER_CONV, GUEST_CONV]);
   (api.adminGetConversation as jest.Mock).mockResolvedValue({
     conversation: USER_CONV,
@@ -496,6 +510,18 @@ describe("Admin support page", () => {
       expect(screen.getByTestId("support-header")).toBeInTheDocument();
       // List row ရော header ရော နှစ်ခုလုံး ဆက်ရှိနေတယ်။
       expect(screen.getAllByText("Ko Ko")).toHaveLength(2);
+    });
+
+    it("hides the delete button from an owner but keeps close", async () => {
+      const user = userEvent.setup();
+      await renderPage("owner");
+      await user.click(await screen.findByText("Ko Ko"));
+      await screen.findByTestId("support-header");
+
+      // ဖျက်တာက backend မှာ admin သီး — owner ဆီ ခလုတ် မပေါ်ဘူး။
+      expect(screen.queryByTestId("support-delete")).toBeNull();
+      // ပိတ်/ဖွင့် ကတော့ owner လည်း ရတယ် — ဒါ မပျက်ဘူး။
+      expect(screen.getByTestId("support-close")).toBeInTheDocument();
     });
 
     it("drops the row another admin deleted", async () => {
