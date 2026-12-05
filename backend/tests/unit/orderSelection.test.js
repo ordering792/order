@@ -3,6 +3,7 @@ const {
   commissionCents,
   priceRangeForBase,
   selectProductsForRange,
+  selectProductsAboveBase,
 } = require("../../src/services/orderSelection");
 
 describe("projectedBaseCents", () => {
@@ -126,5 +127,46 @@ describe("selectProductsForRange", () => {
       const picked = selectProductsForRange(candidates, 2, 40000n, 50000n);
       expect(picked.every((x) => x.priceCents <= 50000n)).toBe(true);
     }
+  });
+});
+
+describe("selectProductsAboveBase", () => {
+  const p = (id, priceCents) => ({ id, priceCents });
+
+  it("only returns products priced strictly above the base", () => {
+    const candidates = [
+      p("under", 39000n),
+      p("exact", 50000n),
+      p("over", 50001n),
+      p("way-over", 250000n),
+    ];
+
+    const picked = selectProductsAboveBase(candidates, 4, 50000n);
+
+    expect(picked.map((x) => x.id).sort()).toEqual(["over", "way-over"]);
+  });
+
+  it("returns empty when the catalog holds nothing above the base", () => {
+    expect(selectProductsAboveBase([p("a", 1000n)], 1, 50000n)).toEqual([]);
+  });
+
+  it("has no upper ceiling and picks randomly from everything above", () => {
+    const candidates = [p("a", 60000n), p("b", 90000n), p("c", 5000000n)];
+
+    const seen = new Set();
+
+    for (let i = 0; i < 300; i += 1) {
+      const [picked] = selectProductsAboveBase(candidates, 1, 50000n);
+      expect(picked.priceCents).toBeGreaterThan(50000n);
+      seen.add(picked.id);
+    }
+
+    expect(seen).toEqual(new Set(["a", "b", "c"]));
+  });
+
+  it("takes at most the count requested", () => {
+    const candidates = [p("a", 60000n), p("b", 70000n), p("c", 1000n)];
+
+    expect(selectProductsAboveBase(candidates, 2, 50000n)).toHaveLength(2);
   });
 });

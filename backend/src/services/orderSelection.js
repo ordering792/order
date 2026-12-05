@@ -49,10 +49,24 @@ function selectProductsForRange(candidates, count, lo, hi) {
   return [...shuffle(inRange), ...below].slice(0, count);
 }
 
+// Lucky order က ပုံမှန် order နဲ့ ဆန့်ကျင်ဘက် — round base (အကောင့်လက်ကျန်) ထက်
+// များတဲ့ product တွေထဲက ကျပန်းရွေးတယ်။ အပေါ်ဘက် ceiling မထားဘူး။
+// base က order အလိုက် ကြီးနိုင်လို့ (projectedBaseCents) ဒီ band နဲ့ ပုံမှန် band
+// တစ်ခါတလေ ထပ်တယ် — caller (buildTaskDocs) က order အလိုက် pool ကနေ ဖယ်တဲ့
+// အတွက် product တစ်ခုကို order နှစ်ခု မယူဘူး။
+function selectProductsAboveBase(candidates, count, baseCents) {
+  const above = candidates.filter(
+    (candidate) => candidate.priceCents > baseCents,
+  );
+
+  return shuffle(above).slice(0, count);
+}
+
 module.exports = {
   COMMISSION_BASIS_POINTS,
   projectedBaseCents,
   commissionCents,
   priceRangeForBase,
   selectProductsForRange,
+  selectProductsAboveBase,
 };

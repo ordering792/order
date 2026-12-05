@@ -165,14 +165,16 @@ async function seedProducts(prices) {
   );
 }
 
-// 12 products: 5 inside the 800-1000 band, 7 inside the 1000-1250 band
+// 800–1240: ပုံမှန် band တွေကို ဖုံးတယ် (base 1000 → [800,1000], base 1250 → [1000,1250])။
+// 1300 နဲ့အထက်: lucky order တွေအတွက် — lucky price က round base ထက် များရမယ်။
 const CATALOG = [
   "800.00", "840.00", "880.00", "920.00", "960.00", "1000.00",
   "1040.00", "1080.00", "1120.00", "1160.00", "1200.00", "1240.00",
+  "1300.00", "1500.00", "1800.00", "2400.00", "3600.00",
 ];
 
 describe("Lucky order + order generation audit", () => {
-  it("generates every order inside its projected band with exact commission", async () => {
+  it("keeps normal orders in band and prices lucky orders above the base", async () => {
     const admin = await makeUser("admin");
     const user = await makeUser();
     const products = await seedProducts(CATALOG);
@@ -207,7 +209,11 @@ describe("Lucky order + order generation audit", () => {
       const base = bases[index];
       const lo = (base * 80n) / 100n;
       const price = cents(task.price);
-      expect(price >= lo && price <= base).toBe(true);
+
+      // ပုံမှန် = 80%–100% band, lucky = base ထက် များရမယ် (ceiling မရှိ)
+      expect(task.isLuckyOrder ? price > base : price >= lo && price <= base).toBe(
+        true,
+      );
       expect(task.orderNumber).toBe(index + 1);
     });
 
@@ -226,11 +232,11 @@ describe("Lucky order + order generation audit", () => {
     }
   });
 
-  it("uses the admin-picked product for a lucky order and keeps it in band", async () => {
+  it("uses the admin-picked product for a lucky order and keeps it above the base", async () => {
     const admin = await makeUser("admin");
     const user = await makeUser();
     const products = await seedProducts(CATALOG);
-    const luckyPick = products.find((p) => p.price.toString() === "960.00");
+    const luckyPick = products.find((p) => p.price.toString() === "1500.00");
 
     const plan = await createPlan(admin, user._id.toString(), 3, [
       {
@@ -252,7 +258,7 @@ describe("Lucky order + order generation audit", () => {
       orderNumber: 2,
     });
     expect(luckyTask.productId.toString()).toBe(luckyPick._id.toString());
-    expect(cents(luckyTask.price)).toBe(96000n);
+    expect(cents(luckyTask.price)).toBe(150000n);
     expect(luckyTask.isLuckyOrder).toBe(true);
 
     // the reserved product must not be reused for a normal order
@@ -263,19 +269,48 @@ describe("Lucky order + order generation audit", () => {
     expect(duplicates).toBe(1);
   });
 
-  it("rejects a lucky product priced outside the band", async () => {
+  it("refuses an admin-picked lucky product priced at or below the balance", async () => {
+    const admin = await makeUser("admin");
+    const products = await seedProducts(CATALOG);
+
+    // 800.00 အောက် 1000.00 (base နဲ့ အတိမ်) နှစ်ခုလုံး — lucky price က base ထက်
+    // များရမယ့်အတွက် generate ရပ်ပြီး 400။
+    for (const price of ["800.00", "1000.00"]) {
+      const user = await makeUser();
+      const pick = products.find((p) => p.price.toString() === price);
+
+      const plan = await createPlan(admin, user._id.toString(), 2, [
+        {
+          orderNumber: 1,
+          productId: pick._id.toString(),
+          requiredDeposit: "0.00",
+          luckyCommission: "5.00",
+        },
+      ]);
+
+      const res = await request(app)
+        .post(`/api/orders/plans/${plan._id}/generate`)
+        .set(authed(admin))
+        .send({
+          depositTransactionId: await acceptDeposit(admin, user, "1000.00"),
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.message).toMatch(/must be above the balance/);
+
+      // rollback — plan မ generate ဖြစ်ဘူး, task လည်း မထွက်ဘူး
+      expect((await OrderPlan.findById(plan._id)).status).toBe("draft");
+      expect(await Task.countDocuments({ orderPlanId: plan._id })).toBe(0);
+    }
+  });
+
+  it("aborts generation when the catalog holds nothing above the balance", async () => {
     const admin = await makeUser("admin");
     const user = await makeUser();
-    const products = await seedProducts(CATALOG);
-    const tooCheap = products.find((p) => p.price.toString() === "800.00");
+    await seedProducts(["400.00", "600.00", "800.00", "1000.00"]);
 
-    const plan = await createPlan(admin, user._id.toString(), 2, [
-      {
-        orderNumber: 1,
-        productId: tooCheap._id.toString(),
-        requiredDeposit: "0.00",
-        luckyCommission: "5.00",
-      },
+    const plan = await createPlan(admin, user._id.toString(), 3, [
+      { orderNumber: 2, requiredDeposit: "0.00", luckyCommission: "5.00" },
     ]);
 
     const res = await request(app)
@@ -285,27 +320,41 @@ describe("Lucky order + order generation audit", () => {
         depositTransactionId: await acceptDeposit(admin, user, "1000.00"),
       });
 
-    // 800.00 is inside [800, 1000] for order 1, so this must pass
-    expect(res.status).toBe(201);
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(/No product is priced above the balance/);
+    expect((await OrderPlan.findById(plan._id)).status).toBe("draft");
+    expect(await Task.countDocuments({ orderPlanId: plan._id })).toBe(0);
+  });
 
-    const expensive = await Product.create({ name: "Overpriced", price: "1500.00" });
-    const plan2 = await createPlan(admin, (await makeUser())._id.toString(), 2, [
-      {
+  it("never hands a lucky product to a normal order and picks it at random", async () => {
+    const admin = await makeUser("admin");
+    const luckyPicks = new Set();
+
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const user = await makeUser();
+      await seedProducts(CATALOG);
+
+      const plan = await createPlan(admin, user._id.toString(), 3, [
+        { orderNumber: 2, requiredDeposit: "0.00", luckyCommission: "5.00" },
+      ]);
+      await generate(admin, plan._id, await acceptDeposit(admin, user, "1000.00"));
+
+      const tasks = await Task.find({ orderPlanId: plan._id }).sort({
         orderNumber: 1,
-        productId: expensive._id.toString(),
-        requiredDeposit: "0.00",
-        luckyCommission: "5.00",
-      },
-    ]);
-    const user2 = await User.findById(plan2.userId);
-    const res2 = await request(app)
-      .post(`/api/orders/plans/${plan2._id}/generate`)
-      .set(authed(admin))
-      .send({
-        depositTransactionId: await acceptDeposit(admin, user2, "1000.00"),
       });
-    expect(res2.status).toBe(400);
-    expect(res2.body.message).toMatch(/outside the allowed range/);
+      expect(tasks).toHaveLength(3);
+
+      // ဒီ round ထဲမှာ product တစ်ခုကို order နှစ်ခု မယူဘူး
+      const ids = tasks.map((task) => task.productId.toString());
+      expect(new Set(ids).size).toBe(3);
+
+      const lucky = tasks.find((task) => task.isLuckyOrder);
+      expect(cents(lucky.price)).toBeGreaterThan(100000n);
+      luckyPicks.add(lucky.productId.toString());
+    }
+
+    // ၁၀ ယောက်ဆက်တိုက် ရွေးရင် product တစ်ခုတည်း ဆက်မပေါ်ဘူး
+    expect(luckyPicks.size).toBeGreaterThan(1);
   });
 
   it("pays exact commissions and blocks a lucky order until its deposit is paid", async () => {

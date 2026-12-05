@@ -643,7 +643,7 @@ describe("Lucky order auto product selection", () => {
 
     const deposit = await makeDeposit(user._id, "500.00");
 
-    // price range ထဲက product တွေ (5 order အတွက် ၆ ခု)
+    // ပုံမှန် band ထဲက product တွေ + lucky order အတွက် လက်ကျန် (500) ထက် များတဲ့ တွေ
     await Product.insertMany([
       { name: "In Range A", price: "450.00" },
       { name: "In Range B", price: "470.00" },
@@ -652,6 +652,9 @@ describe("Lucky order auto product selection", () => {
       { name: "In Range E", price: "410.00" },
       { name: "In Range F", price: "490.00" },
       { name: "Cheap One", price: "60.00" },
+      { name: "Above Base A", price: "600.00" },
+      { name: "Above Base B", price: "750.00" },
+      { name: "Above Base C", price: "1200.00" },
     ]);
 
     const planRes = await request(app)

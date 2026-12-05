@@ -10,6 +10,7 @@ const {
   commissionCents,
   priceRangeForBase,
   selectProductsForRange,
+  selectProductsAboveBase,
 } = require("./orderSelection");
 const { getPlanById, normalizeLuckyPositions } = require("./orderPlanService");
 const { httpError } = require("../utils/httpError");
@@ -151,16 +152,19 @@ function taskDocFor({ plan, orderNumber, product, priceCents, commission, isLuck
   };
 }
 
-function takeLuckyProduct({ orderNumber, luckyProducts, pool, lo, hi }) {
+function takeLuckyProduct({ orderNumber, luckyProducts, pool, baseCents }) {
   const product = luckyProducts.get(orderNumber);
 
   if (!product) {
-    // အလိုအလျောက် ရွေးမယ် — deposit အလိုက်ရဲ့ range ထဲက product ကို
-    // (in-range အရင်, မရှိရင် အနီးဆုံး အောက်က) ယူမယ်။
-    const [autoPicked] = selectProductsForRange(pool, 1, lo, hi);
+    // အလိုအလျောက် ရွေးမယ် — လက်ကျန် (round base) ထက် များတဲ့ product တွေထဲက
+    // ကျပန်းတစ်ခု။ မရှိရင် plan generate ကို ရပ်တယ်။
+    const [autoPicked] = selectProductsAboveBase(pool, 1, baseCents);
 
     if (!autoPicked) {
-      throw httpError(400, `No product available for lucky order ${orderNumber}`);
+      throw httpError(
+        400,
+        `No product is priced above the balance for lucky order ${orderNumber}`,
+      );
     }
 
     pool.splice(pool.indexOf(autoPicked), 1);
@@ -176,10 +180,10 @@ function takeLuckyProduct({ orderNumber, luckyProducts, pool, lo, hi }) {
     throw httpError(400, "Lucky product has an invalid price");
   }
 
-  if (priceCents < lo || priceCents > hi) {
+  if (priceCents <= baseCents) {
     throw httpError(
       400,
-      `Lucky product price is outside the allowed range for order ${orderNumber}`,
+      `Lucky product price must be above the balance for order ${orderNumber}`,
     );
   }
 
@@ -198,7 +202,6 @@ function buildTaskDocs({
 
   for (let orderNumber = 1; orderNumber <= plan.totalOrders; orderNumber += 1) {
     const base = projectedBaseCents(baseCents, basePositions, orderNumber);
-    const { lo, hi } = priceRangeForBase(base);
     const luckyPosition = luckyByNumber.get(orderNumber);
 
     if (luckyPosition) {
@@ -206,8 +209,7 @@ function buildTaskDocs({
         orderNumber,
         luckyProducts,
         pool,
-        lo,
-        hi,
+        baseCents: base,
       });
 
       taskDocs.push(
@@ -224,6 +226,7 @@ function buildTaskDocs({
       continue;
     }
 
+    const { lo, hi } = priceRangeForBase(base);
     const [picked] = selectProductsForRange(pool, 1, lo, hi);
 
     if (!picked) {
@@ -411,8 +414,6 @@ async function addLuckyPosition(
         orderNumber,
       );
 
-      const { lo, hi } = priceRangeForBase(baseCents);
-
       const usedIds = (
         await Task.distinct("productId", {
           orderPlanId: fresh._id,
@@ -442,26 +443,25 @@ async function addLuckyPosition(
           throw httpError(400, "Lucky product has an invalid price");
         }
 
-        if (priceCents < lo || priceCents > hi) {
+        if (priceCents <= baseCents) {
           throw httpError(
             400,
-            `Lucky product price is outside the allowed range for order ${orderNumber}`,
+            `Lucky product price must be above the balance for order ${orderNumber}`,
           );
         }
 
         chosen = product;
       } else {
-        const [autoPicked] = selectProductsForRange(
+        const [autoPicked] = selectProductsAboveBase(
           await loadProductPool(fresh, session, usedIds),
           1,
-          lo,
-          hi,
+          baseCents,
         );
 
         if (!autoPicked) {
           throw httpError(
             400,
-            `No product available for lucky order ${orderNumber}`,
+            `No product is priced above the balance for lucky order ${orderNumber}`,
           );
         }
 
@@ -502,9 +502,9 @@ async function addLuckyPosition(
 
 // ထည့်ထားတဲ့ lucky tag ကို ပြန်ဖျက်တယ် — add လိုပဲ user မသေး grab ထားတဲ့
 // (status available) order ပဲ။ add က product ကို overwrite လုပ်ထားလို့ မူလ
-// product ကို ပြန်မရဘူး; lucky order ရဲ့ band က သူ့ requiredDeposit ကို မထည့်တွက်တဲ့
-// formula (orderSelection.projectedBaseCents) အတိုင်း normal order နဲ့ တူလို့
-// product/price ကိုထားပြီး commission ကို ပုံမှန် 0.5% နဲ့ ပြန်တွက်တယ်။
+// product ကို ပြန်မရဘူး — ဒါကြောင့် product/price ကို မထိဘူး (lucky price က
+// လက်ကျန်ထက် များတဲ့အတွက် normal band ထက် ကျော်နေနိုင်တယ်), commission ကိုပဲ
+// ပုံမှန် 0.5% နဲ့ ပြန်တွက်တယ်။
 async function removeLuckyPosition({ planId, orderNumber }, actor) {
   await getPlanById(planId, actor);
 
