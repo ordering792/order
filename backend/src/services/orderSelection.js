@@ -49,17 +49,32 @@ function selectProductsForRange(candidates, count, lo, hi) {
   return [...shuffle(inRange), ...below].slice(0, count);
 }
 
-// Lucky order က ပုံမှန် order နဲ့ ဆန့်ကျင်ဘက် — round base (အကောင့်လက်ကျန်) ထက်
-// များတဲ့ product တွေထဲက ကျပန်းရွေးတယ်။ အပေါ်ဘက် ceiling မထားဘူး။
-// base က order အလိုက် ကြီးနိုင်လို့ (projectedBaseCents) ဒီ band နဲ့ ပုံမှန် band
-// တစ်ခါတလေ ထပ်တယ် — caller (buildTaskDocs) က order အလိုက် pool ကနေ ဖယ်တဲ့
-// အတွက် product တစ်ခုကို order နှစ်ခု မယူဘူး။
-function selectProductsAboveBase(candidates, count, baseCents) {
-  const above = candidates.filter(
-    (candidate) => candidate.priceCents > baseCents,
-  );
+// Lucky order က ပုံမှန် order နဲ့ ဆန့်ကျင်ဘက် — "round base + အခု lucky order ရဲ့
+// requiredDeposit" (total) နဲ့ အနီးစပ်ဆုံး price ရှိ product တစ်ခုကို ရွေးတယ်။
+// အပေါ်/အောက် နှစ်ဖက်လုံး ပါတယ် — ကွာခြားချက် absolute value အနည်းဆုံးကို ယူတယ်။
+// ကွာခြားချက် တူတူဖြစ်ရင် (tie) ဈေးများတဲ့ product ကို ဦးစားပေးတယ်။
+// မရှိရင် null ပြန်တယ် — caller က 400 error နဲ့ ရပ်တယ်။
+function selectClosestProduct(candidates, totalCents) {
+  let best = null;
+  let bestDiff = null;
 
-  return shuffle(above).slice(0, count);
+  for (const candidate of candidates) {
+    const diff =
+      candidate.priceCents >= totalCents
+        ? candidate.priceCents - totalCents
+        : totalCents - candidate.priceCents;
+
+    if (
+      best === null ||
+      diff < bestDiff ||
+      (diff === bestDiff && candidate.priceCents > best.priceCents)
+    ) {
+      best = candidate;
+      bestDiff = diff;
+    }
+  }
+
+  return best;
 }
 
 module.exports = {
@@ -68,5 +83,5 @@ module.exports = {
   commissionCents,
   priceRangeForBase,
   selectProductsForRange,
-  selectProductsAboveBase,
+  selectClosestProduct,
 };

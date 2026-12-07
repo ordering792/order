@@ -65,7 +65,8 @@ function Metric({
 }
 
 // Lucky tag တွေမှာ product selection မပါဘူး — deposit/commission ပဲ ထည့်ပြီး
-// product ကို backend က price band ထဲကနေ အလိုအလျောက် ရွေးတယ်။
+// product ကို backend က "main balance + ဒီ order ရဲ့ requiredDeposit" total နဲ့
+// အနီးစပ်ဆုံး price ရှိတာကို အလိုအလျောက် ရွေးတယ်။
 function tagsFromPlan(plan?: ApiPlan | null): LuckyTagInput[] {
   return (plan?.luckyPositions ?? []).map((position) => ({
     orderNumber: String(position.orderNumber),

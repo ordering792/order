@@ -643,7 +643,8 @@ describe("Lucky order auto product selection", () => {
 
     const deposit = await makeDeposit(user._id, "500.00");
 
-    // ပုံမှန် band ထဲက product တွေ + lucky order အတွက် လက်ကျန် (500) ထက် များတဲ့ တွေ
+    // ပုံမှန် band ထဲက product တွေ + lucky order အတွက် total (base 500 +
+    // ကိုယ်ပိုင် deposit 0 = 500) နဲ့ အနီးစပ်ဆုံး ဖြစ်နိုင်တဲ့ တွေ
     await Product.insertMany([
       { name: "In Range A", price: "450.00" },
       { name: "In Range B", price: "470.00" },
@@ -690,8 +691,8 @@ describe("Lucky order auto product selection", () => {
     expect(lucky).not.toBeNull();
     expect(lucky.isLuckyOrder).toBe(true);
     expect(lucky.productId).not.toBeNull();
-    expect(parseFloat(lucky.price.toString())).toBeGreaterThanOrEqual(400);
-    expect(parseFloat(lucky.price.toString())).toBeLessThanOrEqual(500);
+    // total 500 နဲ့ အနီးစပ်ဆုံး — order 1 က 490 ကို ယူသွားရင် 480၊ မဟုတ်ရင် 490။
+    expect([480, 490]).toContain(parseFloat(lucky.price.toString()));
     expect(parseFloat(lucky.commission.toString())).toBeCloseTo(12.5, 2);
   });
 });
@@ -1016,7 +1017,7 @@ describe("Plan generation (POST /api/orders/plans/:id/generate)", () => {
     expect(tasks).toBe(0);
   });
 
-  it("rejects lucky products outside the segment range", async () => {
+  it("accepts an admin-picked lucky product outside the normal segment", async () => {
     const admin = await createUser("admin");
     const user = await createUser();
     await seedProducts(range400to500);
@@ -1046,7 +1047,17 @@ describe("Plan generation (POST /api/orders/plans/:id/generate)", () => {
       .set("Authorization", `Bearer ${makeToken(admin)}`)
       .send({ depositTransactionId: deposit._id.toString() });
 
-    expect(res.status).toBe(400);
+    // Manual override ကို price-vs-base စစ်ဆေးချက် မလုပ်တော့ဘူး — 900.00 က
+    // normal band (400–500) အပြင်ဘက်ဖြစ်ပေမယ့် လက်ခံတယ်။
+    expect(res.status).toBe(201);
+
+    const lucky = await Task.findOne({
+      userId: user._id,
+      orderNumber: 2,
+    });
+    expect(lucky.isLuckyOrder).toBe(true);
+    expect(lucky.productId.toString()).toBe(tooExpensive._id.toString());
+    expect(parseFloat(lucky.price.toString())).toBeCloseTo(900, 2);
   });
 
   it("never reuses a product and skips products above the bound", async () => {
@@ -1262,15 +1273,12 @@ describe("Balance-based generation (no deposit transaction)", () => {
     expect(firstPrice).toBeGreaterThanOrEqual(240);
     expect(firstPrice).toBeLessThanOrEqual(300);
 
-    // Lucky order 2 ရဲ့ ကိုယ်ပိုင် deposit က order 3 ကနေစမှ base ထဲ ပါမယ်
-    // (projectedBaseCents = "position < orderNumber" — unit test + admin UI
-    // နဲ့ တူညီတယ်)။ ဒါကြောင့် order 2 ရဲ့ band က base 300 ရဲ့ 80–100% =
-    // [240, 300] ပဲ ဖြစ်ရမယ်။
+    // Lucky order 2 ရဲ့ total = base 300 + ကိုယ်ပိုင် deposit 50 = 350။ Catalog ထဲမှာ
+    // 350 အတိအကျ ရှိလို့ အနီးစပ်ဆုံးက 350 ပဲ။ (ဒီ deposit က order 3 ကနေစမှ base ထဲ
+    // ပါတယ် — projectedBaseCents = "position < orderNumber".)
     const lucky = tasks.find((t) => t.orderNumber === 2);
     expect(lucky.isLuckyOrder).toBe(true);
-    const luckyPrice = parseFloat(lucky.price.toString());
-    expect(luckyPrice).toBeGreaterThanOrEqual(240);
-    expect(luckyPrice).toBeLessThanOrEqual(300);
+    expect(parseFloat(lucky.price.toString())).toBe(350);
 
     for (const task of tasks.filter((t) => t.orderNumber > 2)) {
       const price = parseFloat(task.price.toString());

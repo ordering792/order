@@ -3,7 +3,7 @@ const {
   commissionCents,
   priceRangeForBase,
   selectProductsForRange,
-  selectProductsAboveBase,
+  selectClosestProduct,
 } = require("../../src/services/orderSelection");
 
 describe("projectedBaseCents", () => {
@@ -130,43 +130,39 @@ describe("selectProductsForRange", () => {
   });
 });
 
-describe("selectProductsAboveBase", () => {
+describe("selectClosestProduct", () => {
   const p = (id, priceCents) => ({ id, priceCents });
 
-  it("only returns products priced strictly above the base", () => {
+  it("picks the product nearest to the total, above or below", () => {
     const candidates = [
-      p("under", 39000n),
-      p("exact", 50000n),
-      p("over", 50001n),
-      p("way-over", 250000n),
+      p("far-under", 40000n),
+      p("near-under", 49000n),
+      p("near-over", 52000n),
+      p("far-over", 90000n),
     ];
 
-    const picked = selectProductsAboveBase(candidates, 4, 50000n);
-
-    expect(picked.map((x) => x.id).sort()).toEqual(["over", "way-over"]);
+    expect(selectClosestProduct(candidates, 50000n).id).toBe("near-under");
   });
 
-  it("returns empty when the catalog holds nothing above the base", () => {
-    expect(selectProductsAboveBase([p("a", 1000n)], 1, 50000n)).toEqual([]);
+  it("returns null when the pool is empty", () => {
+    expect(selectClosestProduct([], 50000n)).toBeNull();
   });
 
-  it("has no upper ceiling and picks randomly from everything above", () => {
-    const candidates = [p("a", 60000n), p("b", 90000n), p("c", 5000000n)];
+  it("picks the exact match when one exists", () => {
+    const candidates = [p("low", 40000n), p("exact", 50000n), p("high", 60000n)];
 
-    const seen = new Set();
-
-    for (let i = 0; i < 300; i += 1) {
-      const [picked] = selectProductsAboveBase(candidates, 1, 50000n);
-      expect(picked.priceCents).toBeGreaterThan(50000n);
-      seen.add(picked.id);
-    }
-
-    expect(seen).toEqual(new Set(["a", "b", "c"]));
+    expect(selectClosestProduct(candidates, 50000n).id).toBe("exact");
   });
 
-  it("takes at most the count requested", () => {
-    const candidates = [p("a", 60000n), p("b", 70000n), p("c", 1000n)];
+  it("prefers the higher price when two are equally close", () => {
+    const candidates = [p("lower", 49000n), p("higher", 51000n)];
 
-    expect(selectProductsAboveBase(candidates, 2, 50000n)).toHaveLength(2);
+    expect(selectClosestProduct(candidates, 50000n).id).toBe("higher");
+  });
+
+  it("ignores distance direction — a closer product below wins over a farther one above", () => {
+    const candidates = [p("near-under", 49900n), p("far-over", 53000n)];
+
+    expect(selectClosestProduct(candidates, 50000n).id).toBe("near-under");
   });
 });

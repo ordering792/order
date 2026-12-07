@@ -10,7 +10,7 @@ const {
   commissionCents,
   priceRangeForBase,
   selectProductsForRange,
-  selectProductsAboveBase,
+  selectClosestProduct,
 } = require("./orderSelection");
 const { getPlanById, normalizeLuckyPositions } = require("./orderPlanService");
 const { httpError } = require("../utils/httpError");
@@ -152,18 +152,25 @@ function taskDocFor({ plan, orderNumber, product, priceCents, commission, isLuck
   };
 }
 
-function takeLuckyProduct({ orderNumber, luckyProducts, pool, baseCents }) {
+function takeLuckyProduct({
+  orderNumber,
+  luckyProducts,
+  pool,
+  baseCents,
+  requiredDepositCents,
+}) {
   const product = luckyProducts.get(orderNumber);
 
   if (!product) {
-    // အလိုအလျောက် ရွေးမယ် — လက်ကျန် (round base) ထက် များတဲ့ product တွေထဲက
-    // ကျပန်းတစ်ခု။ မရှိရင် plan generate ကို ရပ်တယ်။
-    const [autoPicked] = selectProductsAboveBase(pool, 1, baseCents);
+    // အလိုအလျောက် ရွေးမယ် — "round base + ဒီ lucky order ရဲ့ requiredDeposit" total နဲ့
+    // အနီးစပ်ဆုံး (အပေါ်/အောက် နှစ်ဖက်လုံး) product ကို ယူတယ်။ မရှိရင် ရပ်တယ်။
+    const totalCents = baseCents + requiredDepositCents;
+    const autoPicked = selectClosestProduct(pool, totalCents);
 
     if (!autoPicked) {
       throw httpError(
         400,
-        `No product is priced above the balance for lucky order ${orderNumber}`,
+        `No product is available for lucky order ${orderNumber}`,
       );
     }
 
@@ -180,13 +187,8 @@ function takeLuckyProduct({ orderNumber, luckyProducts, pool, baseCents }) {
     throw httpError(400, "Lucky product has an invalid price");
   }
 
-  if (priceCents <= baseCents) {
-    throw httpError(
-      400,
-      `Lucky product price must be above the balance for order ${orderNumber}`,
-    );
-  }
-
+  // Admin က product ကို ကိုယ်တိုင်ရွေးရင် price-vs-base စစ်ဆေးချက် မလုပ်တော့ဘူး —
+  // auto rule က အနီးစပ်ဆုံးကို ရွေးတာမို့ manual override ကို အတင်းမဟန့်တယ်။
   return { doc: product, priceCents };
 }
 
@@ -210,6 +212,7 @@ function buildTaskDocs({
         luckyProducts,
         pool,
         baseCents: base,
+        requiredDepositCents: toCents(luckyPosition.requiredDeposit.toString()),
       });
 
       taskDocs.push(
@@ -443,25 +446,22 @@ async function addLuckyPosition(
           throw httpError(400, "Lucky product has an invalid price");
         }
 
-        if (priceCents <= baseCents) {
-          throw httpError(
-            400,
-            `Lucky product price must be above the balance for order ${orderNumber}`,
-          );
-        }
-
+        // Admin ကိုယ်တိုင်ရွေးတဲ့ product ကို price-vs-base စစ်ဆေးချက် မလုပ်ဘူး။
         chosen = product;
       } else {
-        const [autoPicked] = selectProductsAboveBase(
+        // "round base + ဒီ lucky order ရဲ့ requiredDeposit" total နဲ့ အနီးစပ်ဆုံး
+        // (အပေါ်/အောက် နှစ်ဖက်လုံး) product ကို auto ရွေးတယ်။
+        const totalCents =
+          baseCents + toCents(position.requiredDeposit.toString());
+        const autoPicked = selectClosestProduct(
           await loadProductPool(fresh, session, usedIds),
-          1,
-          baseCents,
+          totalCents,
         );
 
         if (!autoPicked) {
           throw httpError(
             400,
-            `No product is priced above the balance for lucky order ${orderNumber}`,
+            `No product is available for lucky order ${orderNumber}`,
           );
         }
 
@@ -503,7 +503,7 @@ async function addLuckyPosition(
 // ထည့်ထားတဲ့ lucky tag ကို ပြန်ဖျက်တယ် — add လိုပဲ user မသေး grab ထားတဲ့
 // (status available) order ပဲ။ add က product ကို overwrite လုပ်ထားလို့ မူလ
 // product ကို ပြန်မရဘူး — ဒါကြောင့် product/price ကို မထိဘူး (lucky price က
-// လက်ကျန်ထက် များတဲ့အတွက် normal band ထက် ကျော်နေနိုင်တယ်), commission ကိုပဲ
+// total နဲ့ အနီးစပ်ဆုံးဖြစ်လို့ normal band နဲ့ မတူနိုင်ဘူး), commission ကိုပဲ
 // ပုံမှန် 0.5% နဲ့ ပြန်တွက်တယ်။
 async function removeLuckyPosition({ planId, orderNumber }, actor) {
   await getPlanById(planId, actor);

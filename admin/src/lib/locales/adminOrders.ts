@@ -43,7 +43,7 @@ export const adminOrdersDict: Dict = {
     "admin.lucky.requiredDeposit": "Required deposit",
     "admin.lucky.commission": "Lucky commission",
     "admin.lucky.none": "No lucky orders configured",
-    "admin.lucky.hint": "A lucky order pays extra commission. The product is chosen automatically to match the deposit amount. With a required deposit, the user must send one more deposit of exactly that amount.",
+    "admin.lucky.hint": "A lucky order pays extra commission. Its product is picked automatically as the catalog item whose price is closest to the user's main balance plus this order's required deposit (above or below). With a required deposit, the user must send one more deposit of exactly that amount.",
     "admin.plans.tasks": "Tasks",
     "admin.lucky.productsInRange": "products in range",
     "admin.lucky.acceptDepositFirst": "Accept the deposit first to narrow the list to the price range",

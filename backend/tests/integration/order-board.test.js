@@ -489,7 +489,7 @@ describe("Mid-round lucky order (POST /api/orders/plans/:id/lucky-positions)", (
     expect(parseFloat(saved.currentBase.toString())).toBeCloseTo(300, 2);
   });
 
-  it("accepts an explicit product only inside the band and unused in this round", async () => {
+  it("accepts any explicit product unused in this round", async () => {
     const admin = await createUser("admin");
     const user = await createUser("user", { balance: "300.00" });
     const planId = await setupBalanceRound(admin, user, { totalOrders: 5 });
@@ -516,6 +516,8 @@ describe("Mid-round lucky order (POST /api/orders/plans/:id/lucky-positions)", (
     });
     expect(own.status).toBe(201);
 
+    // Manual override ကို price-vs-base စစ်ဆေးချက် မလုပ်တော့ဘူး — ဈေးအလွန်နည်းတဲ့
+    // product ကိုတောင် လက်ခံတယ်။
     const tooCheap = await seedProducts([10]);
     const outside = await addLucky(planId, admin, {
       orderNumber: 5,
@@ -523,20 +525,25 @@ describe("Mid-round lucky order (POST /api/orders/plans/:id/lucky-positions)", (
       requiredDeposit: "0.00",
       luckyCommission: "3.00",
     });
-    expect(outside.status).toBe(400);
+    expect(outside.status).toBe(201);
 
-    const inBand = await seedProducts([260]);
+    const cheapTask = await Task.findOne({ userId: user._id, orderNumber: 5 });
+    expect(cheapTask.productId.toString()).toBe(tooCheap[0]._id.toString());
+    expect(parseFloat(cheapTask.price.toString())).toBe(10);
+
+    // နောက် order တစ်ခုမှာ မသုံးရသေးတဲ့ product ကို ထပ်ပေးလည်း ရတယ်။
+    const fresh = await seedProducts([261]);
     const ok = await addLucky(planId, admin, {
-      orderNumber: 5,
-      productId: inBand[0]._id.toString(),
+      orderNumber: 3,
+      productId: fresh[0]._id.toString(),
       requiredDeposit: "0.00",
       luckyCommission: "3.00",
     });
     expect(ok.status).toBe(201);
 
-    const lucky = await Task.findOne({ userId: user._id, orderNumber: 5 });
-    expect(lucky.productId.toString()).toBe(inBand[0]._id.toString());
-    expect(lucky.productName).toBe(inBand[0].name);
+    const lucky = await Task.findOne({ userId: user._id, orderNumber: 3 });
+    expect(lucky.productId.toString()).toBe(fresh[0]._id.toString());
+    expect(lucky.productName).toBe(fresh[0].name);
   });
 
   it("refuses positions on orders the user already started", async () => {
