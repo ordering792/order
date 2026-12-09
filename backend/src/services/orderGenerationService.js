@@ -192,6 +192,79 @@ function takeLuckyProduct({
   return { doc: product, priceCents };
 }
 
+// Match ချိန်မှာ lucky order ရဲ့ product ကို ပြန်ရွေးတယ် — user ရဲ့ latest wallet
+// balance (deposit/commission/admin credit ဘာကြောင့်ပဲ ပြောင်းပြောင်း) + အဲဒီ
+// order ရဲ့ requiredDeposit = total နဲ့ အနီးစပ်ဆုံး product ကို ယူတယ်။
+// အဲဒီ round ရဲ့ တခြား order တွေ မယူထားတဲ့ product တွေထဲကပဲ ရွေးတာမို့ user
+// တစ်ယောက်တည်းရဲ့ round ထဲ duplicate မဖြစ်ဘူး။
+// Manual override (admin productId)၊ plan position မရှိ၊ သို့မဟုတ် product
+// လုံးဝမရှိတဲ့အခါ null ပြန်တယ် — caller က လက်ရှိ product ကိုပဲ ဆက်ထားတယ်။
+async function luckyMatchFields(plan, task) {
+  if (!plan || !task.isLuckyOrder) {
+    return null;
+  }
+
+  const position = plan.luckyPositions.find(
+    (entry) => entry.orderNumber === task.orderNumber,
+  );
+
+  if (!position || position.productId) {
+    return null;
+  }
+
+  const user = await User.findById(task.userId);
+
+  if (!user) {
+    throw httpError(409, "User unavailable");
+  }
+
+  const totalCents =
+    toCents(user.balance.toString()) +
+    toCents(position.requiredDeposit.toString());
+
+  const usedElsewhere = (
+    await Task.distinct("productId", {
+      orderPlanId: plan._id,
+      _id: { $ne: task._id },
+    })
+  ).filter(Boolean);
+
+  const docs = await Product.find(
+    usedElsewhere.length > 0 ? { _id: { $nin: usedElsewhere } } : {},
+  );
+
+  const pool = [];
+
+  for (const doc of docs) {
+    try {
+      pool.push({
+        id: doc._id,
+        priceCents: toCents(doc.price.toString()),
+        doc,
+      });
+    } catch {
+      // price မရှိတဲ့/မှားတဲ့ product ကို ချန်တယ် — generate နဲ့ တူညီတဲ့ ကာကွယ်မှု။
+    }
+  }
+
+  const picked = selectClosestProduct(pool, totalCents);
+
+  if (!picked || picked.doc._id.equals(task.productId)) {
+    return null;
+  }
+
+  return {
+    productName: picked.doc.name,
+    productId: picked.doc._id,
+    imageUrl: picked.doc.imageUrl,
+    code: picked.doc.code || "",
+    category: picked.doc.category || "",
+    usage: picked.doc.usage || "",
+    description: picked.doc.description,
+    price: decimal(picked.priceCents),
+  };
+}
+
 function buildTaskDocs({
   plan,
   baseCents,
@@ -573,4 +646,9 @@ async function removeLuckyPosition({ planId, orderNumber }, actor) {
   }
 }
 
-module.exports = { generateOrders, addLuckyPosition, removeLuckyPosition };
+module.exports = {
+  generateOrders,
+  addLuckyPosition,
+  removeLuckyPosition,
+  luckyMatchFields,
+};

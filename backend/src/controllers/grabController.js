@@ -8,8 +8,9 @@ const { toCents, decimal } = require("../utils/money");
 const { httpError } = require("../utils/httpError");
 const { COMMISSION_BASIS_POINTS } = require("../services/orderSelection");
 const { getMyPlan } = require("../services/orderPlanService");
+const { luckyMatchFields } = require("../services/orderGenerationService");
 const { availableDepositCents } = require("../services/luckyDepositService");
-const { emitToUser } = require("../socket");
+const { emitToUser, emitToAdmins } = require("../socket");
 const { WALLET_NOTES } = require("../constants/walletNotes");
 
 const ratingSchema = z.object({
@@ -149,26 +150,58 @@ exports.match = asyncHandler(async (req, res) => {
     status: "assigned",
   }).sort({ orderNumber: 1 });
 
+  // Match ချိန်မှာ lucky order ကို ပြန် price လုပ်ပြီးမှ assign လုပ်တယ်။
+  let repriced = false;
+
   if (!task) {
-    task = await Task.findOne({
+    const next = await Task.findOne({
       userId: req.user._id,
       orderPlanId: plan._id,
       status: { $in: AVAILABLE_STATUSES },
-    })
-      .sort({ orderNumber: 1 })
-      .then((found) =>
-        found
-          ? Task.findOneAndUpdate(
-              { _id: found._id, status: { $in: AVAILABLE_STATUSES } },
-              { $set: { status: "assigned", assignedAt: new Date() } },
-              { returnDocument: "after" },
-            )
-          : null,
+    }).sort({ orderNumber: 1 });
+
+    if (next) {
+      const updates = { status: "assigned", assignedAt: new Date() };
+
+      // Lucky order ကို ရောက်တဲ့အချိန် — latest wallet balance +
+      // requiredDeposit နဲ့ အနီးစပ်ဆုံး product ကို ပြန်ရွေးတယ်။
+      // Match ပြီးတာနဲ့ freeze ဖြစ်တဲ့အတွက် ဒီနေရာတစ်ခုတည်းမှာပဲ လုပ်တယ်။
+      const luckyFields = await luckyMatchFields(plan, next);
+
+      if (luckyFields) {
+        Object.assign(updates, luckyFields);
+        repriced = true;
+      }
+
+      task = await Task.findOneAndUpdate(
+        { _id: next._id, status: { $in: AVAILABLE_STATUSES } },
+        { $set: updates },
+        { returnDocument: "after" },
       );
+
+      if (!task) {
+        // တစ်ပြိုင်နက် match လုပ်လို့ အခြား request က assign လုပ်သွားပြီးသား —
+        // freeze အတိုင်း အဲဒါကိုပဲ ပြန်ယူပြီး ပြတယ်။
+        repriced = false;
+        task = await Task.findOne({
+          userId: req.user._id,
+          orderPlanId: plan._id,
+          status: "assigned",
+        }).sort({ orderNumber: 1 });
+      }
+    }
   }
 
   if (!task) {
     throw httpError(409, "No available orders left to match");
+  }
+
+  if (repriced) {
+    emitToAdmins("order:lucky_repriced", {
+      planId: String(plan._id),
+      userId: String(req.user._id),
+      orderNumber: task.orderNumber,
+    });
   }
 
   const luckyPosition = await getLuckyPosition(plan, task.orderNumber);

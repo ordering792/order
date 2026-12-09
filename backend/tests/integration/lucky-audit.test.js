@@ -337,11 +337,11 @@ describe("Lucky order + order generation audit", () => {
 
   it("never reuses a lucky product and picks the nearest remaining price", async () => {
     const admin = await makeUser("admin");
+    const products = await seedProducts(CATALOG);
+    const prices = products.map((item) => cents(item.price));
 
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const user = await makeUser();
-      const products = await seedProducts(CATALOG);
-      const prices = products.map((item) => cents(item.price));
 
       const plan = await createPlan(admin, user._id.toString(), 3, [
         { orderNumber: 2, requiredDeposit: "0.00", luckyCommission: "5.00" },
@@ -731,6 +731,119 @@ describe("Lucky order + order generation audit", () => {
     expect(third.body.needsDeposit).toBe(false);
     expect(cents(third.body.shortBy)).toBe(0n);
     expect((await complete(user, third.body.order.id)).status).toBe(200);
+  });
+});
+
+describe("Match-time lucky product re-pick", () => {
+  // Generation က 1050.00 ကို ရွေးမယ်။ Match ချိန်မှာ balance 1300+ ဖြစ်နေရင်
+  // 1350 နဲ့ အနီးစပ်ဆုံးက 1340.00 ဖြစ်ရမယ်။
+  const LIVE_CATALOG = [
+    "800.00", "850.00", "900.00", "950.00", "1000.00",
+    "1040.00", "1050.00", "1100.00", "1200.00",
+    "1340.00", "1400.00", "2000.00",
+  ];
+
+  async function credit(admin, user, amount) {
+    const res = await request(app)
+      .post(`/api/admin/users/${user._id}/balance`)
+      .set(authed(admin))
+      .send({ type: "credit", amount, reason: "match repick test" });
+    expect(res.status).toBe(200);
+    return res.body;
+  }
+
+  it("re-picks with the latest wallet balance when the lucky order is matched", async () => {
+    const admin = await makeUser("admin");
+    const user = await makeUser();
+    const products = await seedProducts(LIVE_CATALOG);
+
+    const plan = await createPlan(admin, user._id.toString(), 3, [
+      { orderNumber: 2, requiredDeposit: "50.00", luckyCommission: "20.00" },
+    ]);
+    await generate(admin, plan._id, await acceptDeposit(admin, user, "1000.00"));
+
+    // Generate ချိန် base 1000 + deposit 50 = 1050 → 1050.00
+    const generatedLucky = await Task.findOne({
+      orderPlanId: plan._id,
+      orderNumber: 2,
+    });
+    expect(cents(generatedLucky.price)).toBe(105000n);
+
+    // Lucky order မကျခင် balance ကို 300 တိုးလိုက်တယ် (admin credit)။
+    await credit(admin, user, "300.00");
+
+    // Order 1 (normal) — product မပြောင်း
+    const firstBefore = await Task.findOne({
+      orderPlanId: plan._id,
+      orderNumber: 1,
+    });
+    const first = await match(user);
+    expect(first.status).toBe(200);
+    expect(first.body.order.isLuckyOrder).toBe(false);
+    expect(first.body.order.productName).toBe(firstBefore.productName);
+    expect(cents(first.body.order.price)).toBe(cents(firstBefore.price));
+    expect((await complete(user, first.body.order.id)).status).toBe(200);
+
+    // Latest balance = 1000 + 300 + order-1 commission
+    const snap = await summary(user);
+    const expectedTotal = cents(snap.balance) + 5000n;
+    expect(expectedTotal).toBeGreaterThanOrEqual(135000n);
+    expect(expectedTotal).toBeLessThan(137000n);
+
+    const second = await match(user);
+    expect(second.status).toBe(200);
+    expect(second.body.order.isLuckyOrder).toBe(true);
+
+    const expected = products.find((p) => p.price.toString() === "1340.00");
+    expect(second.body.order.productName).toBe(expected.name);
+    expect(cents(second.body.order.price)).toBe(134000n);
+
+    const luckyTask = await Task.findById(second.body.order.id);
+    expect(cents(luckyTask.price)).toBe(134000n);
+    expect(luckyTask.productId.toString()).toBe(expected._id.toString());
+
+    // Round တစ်ခုအတွင်း product ထပ်တူ မဖြစ်ဘူး
+    const otherIds = await Task.distinct("productId", {
+      orderPlanId: plan._id,
+      _id: { $ne: luckyTask._id },
+    });
+    expect(otherIds.map(String)).not.toContain(String(luckyTask.productId));
+
+    // Freeze — match ပြီးနောက် balance ပြောင်းလည်း product မပြောင်း
+    await credit(admin, user, "500.00");
+    const again = await match(user);
+    expect(again.status).toBe(200);
+    expect(again.body.order.id).toBe(second.body.order.id);
+    expect(cents(again.body.order.price)).toBe(134000n);
+    expect((await Task.findById(luckyTask._id)).price.toString()).toBe(
+      luckyTask.price.toString(),
+    );
+  });
+
+  it("keeps an admin-picked product as-is when the lucky order is matched", async () => {
+    const admin = await makeUser("admin");
+    const user = await makeUser();
+    const products = await seedProducts(CATALOG);
+    const pick = products.find((p) => p.price.toString() === "1500.00");
+
+    const plan = await createPlan(admin, user._id.toString(), 2, [
+      {
+        orderNumber: 1,
+        productId: pick._id.toString(),
+        requiredDeposit: "0.00",
+        luckyCommission: "10.00",
+      },
+    ]);
+    await generate(admin, plan._id, await acceptDeposit(admin, user, "1000.00"));
+
+    // Manual override — auto re-pick မလုပ်ဘူး
+    await credit(admin, user, "500.00");
+
+    const matched = await match(user);
+    expect(matched.status).toBe(200);
+    expect(matched.body.order.isLuckyOrder).toBe(true);
+    expect(matched.body.order.productName).toBe(pick.name);
+    expect(cents(matched.body.order.price)).toBe(150000n);
   });
 });
 

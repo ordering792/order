@@ -18,6 +18,7 @@ const REFRESH_EVENTS = [
   "order:plan_completed",
   "order:lucky_added",
   "order:lucky_removed",
+  "order:lucky_repriced",
   "task:completed",
 ];
 
